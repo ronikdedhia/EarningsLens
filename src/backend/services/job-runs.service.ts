@@ -25,6 +25,21 @@ async function ensureTable(): Promise<void> {
   )`);
 }
 
+/**
+ * 2026-12-14: one retry for the final write. A long job leaves the Turso HTTP connection idle
+ * and the server closes it ("fetch failed: other side closed", backfill-checks run 49256005542);
+ * the retry opens a fresh connection.
+ */
+async function finish(sql: string, args: Array<string | number>): Promise<void> {
+  try {
+    await db().execute({ sql, args });
+  } catch (err) {
+    console.error('[job-runs] write failed, retrying once:', String(err).slice(0, 120));
+    await new Promise(r => setTimeout(r, 1000));
+    await db().execute({ sql, args });
+  }
+}
+
 export async function recordJob<T>(name: string, fn: () => Promise<T>, summarize: (r: T) => string = r => JSON.stringify(r)): Promise<T> {
   await ensureTable();
   const host = process.env.JOB_HOST_LABEL || hostname();
@@ -35,16 +50,12 @@ export async function recordJob<T>(name: string, fn: () => Promise<T>, summarize
   const id = Number(res.lastInsertRowid);
   try {
     const out = await fn();
-    await db().execute({
-      sql: `UPDATE job_runs SET finished_at = ?, ok = 1, summary = ? WHERE id = ?`,
-      args: [new Date().toISOString(), summarize(out).slice(0, 500), id],
-    });
+    await finish(`UPDATE job_runs SET finished_at = ?, ok = 1, summary = ? WHERE id = ?`,
+      [new Date().toISOString(), summarize(out).slice(0, 500), id]);
     return out;
   } catch (err) {
-    await db().execute({
-      sql: `UPDATE job_runs SET finished_at = ?, ok = 0, summary = ? WHERE id = ?`,
-      args: [new Date().toISOString(), String((err as Error).message ?? err).slice(0, 500), id],
-    }).catch(() => {});
+    await finish(`UPDATE job_runs SET finished_at = ?, ok = 0, summary = ? WHERE id = ?`,
+      [new Date().toISOString(), String((err as Error).message ?? err).slice(0, 500), id]).catch(() => {});
     throw err;
   }
 }

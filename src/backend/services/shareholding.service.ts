@@ -1,7 +1,8 @@
 import { xbrlFacts, num } from '../utils/xbrl';
-import { db, listCompanies } from './turso.service';
+import { db, listCompanies, watchedTickers } from './turso.service';
 import { escapeHtml } from './telegram.service';
-import { nseGet, nseArchiveText, parseNseDateTime, describeFetchError } from './nse.service';
+import { nseGet, nseArchiveText, parseNseDateTime, describeFetchError, istDate, addDays } from './nse.service';
+import { marketShareholdingFilings } from './market-feeds.service';
 
 // Quarterly shareholding pattern from the SHP XBRL each company files with NSE.
 // Context ids name the category ("InstitutionsForeign_ContextI"); named holders
@@ -180,8 +181,24 @@ export function latestPerQuarter(rows: MasterRow[]): Array<{ periodEnd: string; 
   return [...best.values()].sort((a, b) => a.periodEnd.localeCompare(b.periodEnd));
 }
 
-export async function syncShareholding(opts: { quarters?: number; tickers?: string[]; announce?: boolean } = {}): Promise<{ stored: number; messages: string[]; failures: string[] }> {
-  const tickers = opts.tickers ?? (await listCompanies()).map(c => c.ticker);
+export async function syncShareholding(opts: { quarters?: number; tickers?: string[]; announce?: boolean; sinceDays?: number } = {}): Promise<{ stored: number; messages: string[]; failures: string[] }> {
+  // 2026-12-15 (coverage plan, phase 2): the daily run reads the patterns filed market-wide in the
+  // last 10 days and fetches XBRL only for tracked companies that filed (outside the ~3-week
+  // filing season after each quarter end, that is almost none).
+  let tickers = opts.tickers;
+  if (!tickers && !opts.quarters) {
+    try {
+      const tracked = new Set((await listCompanies()).map(c => c.ticker));
+      const today = istDate(new Date());
+      const filed = await marketShareholdingFilings(addDays(today, -(opts.sinceDays ?? 10)), today);
+      tickers = [...new Set(filed.map(f => f.symbol).filter(s => tracked.has(s)))];
+    } catch (err) {
+      console.error('[shareholding] market-wide list failed, falling back per company:', describeFetchError(err));
+      tickers = (await listCompanies()).filter(c => c.tier === 'deep' || c.watch).map(c => c.ticker);
+    }
+  }
+  tickers ??= (await listCompanies()).map(c => c.ticker);
+  const watched = await watchedTickers();
   const messages: string[] = [];
   const failures: string[] = [];
   let stored = 0;
@@ -197,7 +214,7 @@ export async function syncShareholding(opts: { quarters?: number; tickers?: stri
         await saveShareholding(row);
         stored++;
         const prev = [...existing.values()].filter(r => r.periodEnd < f.periodEnd).sort((a, b) => b.periodEnd.localeCompare(a.periodEnd))[0] ?? null;
-        if (opts.announce !== false && prev) messages.push(formatHoldingsMessage(ticker, row, compareHoldings(prev, row)));
+        if (opts.announce !== false && prev && watched.has(ticker)) messages.push(formatHoldingsMessage(ticker, row, compareHoldings(prev, row)));
         existing.set(f.periodEnd, row);
       }
     } catch (err) {

@@ -14,11 +14,23 @@ export function db(): Client {
 
 // ── Types ────────────────────────────────────────────────────────────────────
 
+export type Tier = 'listed' | 'covered' | 'deep';
+export const TIERS: Tier[] = ['listed', 'covered', 'deep'];
+
 export interface Company {
   ticker: string;
   name: string;
   sector: string;
   bseCode: string | null;
+  tier: Tier;          // 2026-12-15 (docs/COVERAGE_PLAN.md): how much runs for this company
+  watch: boolean;      // sends Telegram alerts
+}
+
+const COMPANY_COLS = 'ticker, name, sector, bse_code AS bseCode, tier, watch';
+function toCompany(r: Record<string, unknown>): Company {
+  const tier = String(r.tier ?? 'deep') as Tier;
+  return { ticker: String(r.ticker), name: String(r.name), sector: String(r.sector ?? ''), bseCode: (r.bseCode as string) ?? null,
+    tier: TIERS.includes(tier) ? tier : 'deep', watch: Number(r.watch ?? 1) === 1 };
 }
 
 export interface QuarterRow {
@@ -52,17 +64,74 @@ export interface SentimentRow {
 
 export async function getCompany(ticker: string): Promise<Company | null> {
   const { rows } = await db().execute({
-    sql: 'SELECT ticker, name, sector, bse_code AS bseCode FROM companies WHERE ticker = ?',
+    sql: `SELECT ${COMPANY_COLS} FROM companies WHERE ticker = ?`,
     args: [ticker],
   });
-  return rows.length ? (rows[0] as unknown as Company) : null;
+  return rows.length ? toCompany(rows[0] as unknown as Record<string, unknown>) : null;
 }
 
-export async function listCompanies(): Promise<Company[]> {
-  const { rows } = await db().execute(
-    'SELECT ticker, name, sector, bse_code AS bseCode FROM companies ORDER BY ticker'
-  );
-  return rows as unknown as Company[];
+/** Every tracked company, or only those in `tiers` (e.g. ['deep'] for transcript work). */
+export async function listCompanies(tiers?: Tier[]): Promise<Company[]> {
+  const { rows } = await db().execute(`SELECT ${COMPANY_COLS} FROM companies ORDER BY ticker`);
+  const all = rows.map(r => toCompany(r as unknown as Record<string, unknown>));
+  return tiers ? all.filter(c => tiers.includes(c.tier)) : all;
+}
+
+/** 2026-12-15: tickers whose first scan / forensic run is still to come (their results are a baseline). */
+export async function firstTimeTickers(column: 'scanned_at' | 'forensic_at'): Promise<Set<string>> {
+  const { rows } = await db().execute(`SELECT ticker FROM companies WHERE ${column} IS NULL`);
+  return new Set(rows.map(r => String(r.ticker)));
+}
+
+export async function markChecked(column: 'scanned_at' | 'forensic_at', tickers: string[]): Promise<void> {
+  for (let i = 0; i < tickers.length; i += 400) {
+    const chunk = tickers.slice(i, i + 400);
+    await db().execute({ sql: `UPDATE companies SET ${column} = datetime('now') WHERE ticker IN (${chunk.map(() => '?').join(',')})`, args: chunk });
+  }
+}
+
+/** Tickers whose Telegram alerts are wanted (companies.watch = 1). */
+export async function watchedTickers(): Promise<Set<string>> {
+  const { rows } = await db().execute('SELECT ticker FROM companies WHERE watch = 1');
+  return new Set(rows.map(r => String(r.ticker)));
+}
+
+export async function setWatch(ticker: string, watch: boolean): Promise<boolean> {
+  const r = await db().execute({ sql: 'UPDATE companies SET watch = ? WHERE ticker = ?', args: [watch ? 1 : 0, ticker] });
+  return (r.rowsAffected ?? 0) > 0;
+}
+
+export async function setTier(ticker: string, tier: Tier): Promise<boolean> {
+  const r = await db().execute({ sql: 'UPDATE companies SET tier = ? WHERE ticker = ?', args: [tier, ticker] });
+  return (r.rowsAffected ?? 0) > 0;
+}
+
+/** Adds or updates many companies at once (coverage backfills). Never lowers a tier or clears a watch. */
+export async function upsertCompanies(rows: Array<{ ticker: string; name: string; sector: string; tier: Tier }>): Promise<number> {
+  const rank = `CASE tier WHEN 'deep' THEN 3 WHEN 'covered' THEN 2 ELSE 1 END`;
+  const newRank = (t: Tier) => (t === 'deep' ? 3 : t === 'covered' ? 2 : 1);
+  let changed = 0;
+  for (let i = 0; i < rows.length; i += 200) {
+    const res = await db().batch(rows.slice(i, i + 200).map(c => ({
+      sql: `INSERT INTO companies (ticker, name, sector, exchange, tier, watch) VALUES (?, ?, ?, 'NSE', ?, 0)
+            ON CONFLICT (ticker) DO UPDATE SET tier = CASE WHEN ${rank} < ? THEN excluded.tier ELSE tier END`,
+      args: [c.ticker, c.name, c.sector, c.tier, newRank(c.tier)],
+    })), 'write');
+    changed += res.reduce((n, r) => n + (r.rowsAffected ?? 0), 0);
+  }
+  return changed;
+}
+
+export async function coverageCounts(): Promise<{ tiers: Record<Tier, number>; watched: number; deepWithoutTranscripts: number }> {
+  const [{ rows }, pending] = await Promise.all([
+    db().execute('SELECT tier, SUM(watch) AS w, COUNT(*) AS n FROM companies GROUP BY tier'),
+    db().execute(`SELECT COUNT(*) AS n FROM companies c WHERE c.tier = 'deep' AND NOT EXISTS
+                  (SELECT 1 FROM quarter_index q WHERE q.ticker = c.ticker AND q.ingested_at IS NOT NULL AND q.ingested_at != '')`),
+  ]);
+  const tiers: Record<Tier, number> = { listed: 0, covered: 0, deep: 0 };
+  let watched = 0;
+  for (const r of rows) { tiers[String(r.tier) as Tier] = Number(r.n); watched += Number(r.w ?? 0); }
+  return { tiers, watched, deepWithoutTranscripts: Number(pending.rows[0]?.n ?? 0) };
 }
 
 export async function getBseCode(ticker: string): Promise<string | null> {
@@ -73,11 +142,12 @@ export async function getBseCode(ticker: string): Promise<string | null> {
   return (rows[0]?.bse_code as string) ?? null;
 }
 
-export async function addCompany(ticker: string, name: string, sector: string, bseCode?: string): Promise<boolean> {
+export async function addCompany(ticker: string, name: string, sector: string, bseCode?: string,
+                                 opts: { tier?: Tier; watch?: boolean } = {}): Promise<boolean> {
   const result = await db().execute({
-    sql: `INSERT INTO companies (ticker, name, sector, bse_code, exchange) VALUES (?, ?, ?, ?, 'NSE')
+    sql: `INSERT INTO companies (ticker, name, sector, bse_code, exchange, tier, watch) VALUES (?, ?, ?, ?, 'NSE', ?, ?)
           ON CONFLICT (ticker) DO NOTHING`,
-    args: [ticker, name, sector, bseCode ?? null],
+    args: [ticker, name, sector, bseCode ?? null, opts.tier ?? 'deep', opts.watch === false ? 0 : 1],
   });
   return (result.rowsAffected ?? 0) > 0;
 }
@@ -92,7 +162,7 @@ export async function setBseCode(ticker: string, code: string): Promise<void> {
 // Returns all companies joined with their quarter rows for the dashboard
 export async function listCompaniesWithStatus(): Promise<CompanyStatus[]> {
   const { rows } = await db().execute(`
-    SELECT c.ticker, c.name, c.sector, c.bse_code AS bseCode,
+    SELECT c.ticker, c.name, c.sector, c.bse_code AS bseCode, c.tier, c.watch,
            qi.quarter, qi.fiscal_year AS fiscalYear, qi.pdf_url AS pdfUrl, qi.ingested_at AS ingestedAt
     FROM companies c
     LEFT JOIN quarter_index qi ON c.ticker = qi.ticker
@@ -108,6 +178,8 @@ export async function listCompaniesWithStatus(): Promise<CompanyStatus[]> {
         name:     row.name as string,
         sector:   row.sector as string,
         bseCode:  (row.bseCode as string) ?? null,
+        tier:     toCompany(row as unknown as Record<string, unknown>).tier,
+        watch:    Number(row.watch ?? 1) === 1,
         quarters: [],
       });
     }
@@ -352,7 +424,8 @@ export interface ManagementScoreRow {
 
 export async function getIngestedQuarters(ticker: string): Promise<string[]> {
   const { rows } = await db().execute({
-    sql: `SELECT quarter FROM quarter_index WHERE ticker = ? AND ingested_at IS NOT NULL AND ingested_at != '' ORDER BY quarter`,
+    sql: `SELECT quarter FROM quarter_index WHERE ticker = ? AND ingested_at IS NOT NULL AND ingested_at != ''
+            AND pruned_at IS NULL ORDER BY quarter`,
     args: [ticker],
   });
   return rows.map(r => r.quarter as string);

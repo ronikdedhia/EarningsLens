@@ -79,7 +79,8 @@ export async function discoverAndIngestTicker(ticker: string, n: number): Promis
 
 // Runs in background — checks every tracked company for new quarters (last 2 only)
 export async function runRefreshAll(): Promise<void> {
-  const companies = await listCompanies();
+  // 2026-12-15: transcripts are for deep-coverage companies only (docs/COVERAGE_PLAN.md)
+  const companies = await listCompanies(['deep']);
   if (!companies.length) return;
 
   const newlyIngested: string[] = [];
@@ -103,9 +104,15 @@ export async function runRefreshAll(): Promise<void> {
 }
 
 // GET /api/companies — all companies with per-quarter ingestion status + system stats
-router.get('/', async (_req: Request, res: Response) => {
+// 2026-12-15: deep-coverage companies only (the transcript pages); ?scope=all returns every tracked
+// company without quarters (ticker pickers on the Company, Scorecard and Market pages).
+router.get('/', async (req: Request, res: Response) => {
+  if (req.query.scope === 'all') {
+    const companies = await listCompanies();
+    return res.json({ companies: companies.map(c => ({ ticker: c.ticker, name: c.name, sector: c.sector, tier: c.tier, watch: c.watch })) });
+  }
   const [companies, stats] = await Promise.all([
-    listCompaniesWithStatus(),
+    listCompaniesWithStatus().then(cs => cs.filter(c => c.tier === 'deep')),
     getSystemStats(),
   ]);
   return res.json({ companies, stats });

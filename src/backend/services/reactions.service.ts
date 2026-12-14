@@ -1,8 +1,9 @@
 import { fetchDailyBars, addDays, istDate, MARKET_CLOSE_MINUTES, NIFTY, describeFetchError, type DailyBar } from './nse.service';
 import {
-  getPriceRange, savePriceBars, getPriceBars, listEventsNeedingReaction, upsertReaction,
+  getPriceRange, savePriceBars, savePriceRows, priceCountsByDate, getPriceBars, listEventsNeedingReaction, upsertReaction,
   type MarketEvent, type ReactionRow,
 } from './market-store.service';
+import { fetchBhavcopy } from './market-feeds.service';
 
 export const HORIZONS = [1, 5, 20] as const;
 
@@ -132,6 +133,44 @@ export async function ensurePrices(symbol: string, fromIso: string, todayIso: st
     if (a > b) continue;
     await savePriceBars(symbol, await fetchDailyBars(symbol, a, b));
   }
+}
+
+/**
+ * 2026-12-15 (coverage plan, phase 2): every tracked stock's daily bar from NSE's one-file-per-
+ * session price list, instead of a history request per company. A session is (re)read when fewer
+ * than 70% of the tracked companies have a bar that day, so newly added companies get their
+ * history on the next run. Weekends are skipped; a holiday answers 404 and is skipped too.
+ */
+export async function syncMarketPrices(fromIso: string, toIso: string, tickers: string[],
+                                       budgetMinutes = Number(process.env.PRICE_BACKFILL_MINUTES) || 15): Promise<{ days: number; bars: number; remaining: number; failures: string[] }> {
+  const tracked = new Set(tickers);
+  const counts = await priceCountsByDate(fromIso, toIso);
+  const need = Math.max(1, Math.floor(tracked.size * 0.7));
+  const failures: string[] = [];
+  const deadline = Date.now() + budgetMinutes * 60_000;
+  let days = 0, bars = 0, remaining = 0;
+  // newest first: the recent sessions every page needs are filled before the old history
+  for (let d = toIso; d >= fromIso; d = addDays(d, -1)) {
+    const dow = new Date(`${d}T00:00:00Z`).getUTCDay();
+    if (dow === 0 || dow === 6) continue;
+    if ((counts.get(d) ?? 0) >= need && d < addDays(toIso, -3)) continue;   // re-read the last few days
+    if (Date.now() > deadline) { remaining++; continue; }
+    try {
+      const rows = await fetchBhavcopy(d);
+      if (!rows) continue;
+      const best = new Map<string, { ticker: string } & DailyBar>();
+      for (const r of rows) {
+        if (!tracked.has(r.symbol)) continue;
+        if (!best.has(r.symbol) || r.series === 'EQ') best.set(r.symbol, { ticker: r.symbol, date: r.date, close: r.close, prevClose: r.prevClose });
+      }
+      await savePriceRows([...best.values()]);
+      days++;
+      bars += best.size;
+    } catch (err) {
+      failures.push(`prices ${d}: ${String((err as Error).message ?? err).slice(0, 60)}`);
+    }
+  }
+  return { days, bars, remaining, failures };
 }
 
 export async function syncPriceReactions(): Promise<{ updated: number; failures: string[] }> {

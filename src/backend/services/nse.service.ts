@@ -1,4 +1,5 @@
 import axios from 'axios';
+import { countNse } from './usage.service';
 
 // NSE JSON endpoints behind nseindia.com's own pages. Checked 2026-11-17 from an
 // Indian connection: plain browser headers, no cookie handshake. www.nseindia.com
@@ -70,6 +71,7 @@ async function viaFirecrawl<T>(url: string): Promise<T> {
 export async function nseGet<T = unknown>(path: string, params: Record<string, string | number>): Promise<T> {
   try {
     return await withRetry(async () => {
+      countNse('api');
       const { data } = await axios.get(`${NSE_API}/${path}`, { params, headers: HEADERS, timeout: 30_000 });
       if (typeof data === 'string') throw new Error(`NSE ${path} returned HTML instead of JSON`);
       return data as T;
@@ -85,6 +87,7 @@ export async function nseGet<T = unknown>(path: string, params: Record<string, s
 /** Files on nsearchives (XBRL, XML). */
 export async function nseArchiveText(url: string): Promise<string> {
   return withRetry(async () => {
+    countNse('archive');
     const { data } = await axios.get<string>(url, {
       headers: { ...HEADERS, Accept: '*/*' }, timeout: 45_000, responseType: 'text',
     });
@@ -282,10 +285,16 @@ export function chainCloses(closes: Array<{ date: string; close: number }>): Dai
 }
 
 export const NIFTY = 'NIFTY 50';
+// 2026-12-15: indices stored in price_history under their NSE name (relative performance, market page)
+export const NIFTY_500 = 'NIFTY 500';
+export const SECTOR_INDICES = ['NIFTY BANK', 'NIFTY IT', 'NIFTY AUTO', 'NIFTY PHARMA', 'NIFTY FMCG', 'NIFTY METAL',
+  'NIFTY REALTY', 'NIFTY ENERGY', 'NIFTY FINANCIAL SERVICES', 'NIFTY HEALTHCARE INDEX', 'NIFTY CONSUMER DURABLES',
+  'NIFTY OIL & GAS', 'NIFTY MEDIA', 'NIFTY PSU BANK', 'NIFTY MIDCAP 100', 'NIFTY SMALLCAP 100'];
+export const INDEX_SYMBOLS = new Set([NIFTY, NIFTY_500, ...SECTOR_INDICES]);
 
 /** Daily bars for a stock (or NIFTY 50) between two ISO dates, fetched in 60-day pieces. */
 export async function fetchDailyBars(symbol: string, fromIso: string, toIso: string): Promise<DailyBar[]> {
-  const isIndex = symbol === NIFTY;
+  const isIndex = symbol === NIFTY || INDEX_SYMBOLS.has(symbol);
   const stockBars: DailyBar[] = [];
   const indexCloses: Array<{ date: string; close: number }> = [];
   // The index needs a few days before `from` so the first bar has a previous close.
@@ -294,7 +303,7 @@ export async function fetchDailyBars(symbol: string, fromIso: string, toIso: str
     const end = addDays(start, 59) < toIso ? addDays(start, 59) : toIso;
     const params = { from: nseDate(istNoon(start)), to: nseDate(istNoon(end)) };
     if (isIndex) {
-      indexCloses.push(...parseIndexCloses(await nseGet('historicalOR/indicesHistory', { indexType: NIFTY, ...params })));
+      indexCloses.push(...parseIndexCloses(await nseGet('historicalOR/indicesHistory', { indexType: symbol, ...params })));
     } else {
       stockBars.push(...parseSecurityHistory(await nseGet('historicalOR/generateSecurityWiseHistoricalData', {
         symbol, type: 'priceVolumeDeliverable', series: 'ALL', ...params,

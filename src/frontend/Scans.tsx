@@ -11,9 +11,11 @@ const API = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:3001';
 
 interface Member { ticker: string; detail: string; since: string }
 interface Scan { id: string; label: string; kind: 'fundamental' | 'holdings'; rule: string; members: Member[] }
+interface Matched { ticker: string; name: string; sector: string; count: number; fundamental: string[]; holdings: string[] }
 interface Flag { ticker: string; checkId: string; label: string; severity: 'Low' | 'Medium' | 'High'; detail: string; firstSeen: string }
 
 const TABS = [
+  { key: 'most', label: 'Most matched' },
   { key: 'fundamental', label: 'Fundamental' },
   { key: 'holdings',    label: 'Holdings' },
   { key: 'forensic',    label: 'Forensic flags' },
@@ -25,7 +27,8 @@ const SEVERITY: Record<string, string> = {
 };
 
 export default function Scans() {
-  const [tab, setTab] = useState<typeof TABS[number]['key']>('fundamental');
+  const [tab, setTab] = useState<typeof TABS[number]['key']>('most');
+  const [most, setMost] = useState<Matched[]>([]);
   const [scans, setScans] = useState<Scan[]>([]);
   const [flags, setFlags] = useState<Flag[]>([]);
   const [error, setError] = useState('');
@@ -34,7 +37,8 @@ export default function Scans() {
     Promise.all([
       apiFetch(`${API}/api/company/scans`).then(r => r.json()),
       apiFetch(`${API}/api/company/forensic`).then(r => r.json()),
-    ]).then(([s, f]) => { setScans(s.scans ?? []); setFlags(f.flags ?? []); })
+      apiFetch(`${API}/api/views/most-matched`).then(r => (r.ok ? r.json() : { content: [] })).catch(() => ({ content: [] })),
+    ]).then(([s, f, m]) => { setScans(s.scans ?? []); setFlags(f.flags ?? []); setMost(m.content ?? []); })
       .catch(() => setError('Could not load scans.'));
   }, []);
 
@@ -48,7 +52,8 @@ export default function Scans() {
       {error && <p className="text-xs text-rose-400">{error}</p>}
       <div className="flex gap-1 border-b border-slate-700">
         {TABS.map(t => {
-          const n = t.key === 'forensic' ? flags.length : scans.filter(s => s.kind === t.key).reduce((a, s) => a + s.members.length, 0);
+          const n = t.key === 'forensic' ? flags.length : t.key === 'most' ? most.length
+            : scans.filter(s => s.kind === t.key).reduce((a, s) => a + s.members.length, 0);
           return (
             <button key={t.key} onClick={() => setTab(t.key)}
               className={`text-xs px-3 py-1.5 rounded-t-lg border border-b-0 ${tab === t.key ? 'border-slate-600 bg-slate-800 text-white' : 'border-transparent text-slate-500 hover:text-slate-300'}`}>
@@ -58,7 +63,27 @@ export default function Scans() {
         })}
       </div>
 
-      {tab === 'forensic' ? (
+      {tab === 'most' ? (
+        <section className="glass rounded-xl p-4 overflow-x-auto">
+          {most.length ? (
+            <table className="w-full text-xs">
+              <thead className="text-slate-400"><tr className="border-b border-slate-700">
+                <th className="text-left py-2">Company</th><th className="text-right px-2">Scans</th><th className="text-left px-2">Fundamental</th><th className="text-left px-2">Holdings</th>
+              </tr></thead>
+              <tbody>
+                {most.slice(0, 200).map(m => (
+                  <tr key={m.ticker} className="border-b border-slate-800 align-top">
+                    <td className="py-1.5"><Link href={`/company?ticker=${encodeURIComponent(m.ticker)}`} className="font-semibold text-white hover:underline">{m.ticker}</Link> <span className="text-slate-500">{m.sector}</span></td>
+                    <td className="text-right px-2 text-emerald-300 font-semibold">{m.count}</td>
+                    <td className="px-2 text-slate-300">{m.fundamental.join(', ') || '—'}</td>
+                    <td className="px-2 text-slate-400">{m.holdings.join(', ') || '—'}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          ) : <p className="text-xs text-slate-400">Built by the 16:00 job after the first scan run.</p>}
+        </section>
+      ) : tab === 'forensic' ? (
         <section className="glass rounded-xl p-4">
           {flags.length ? (
             <ul className="space-y-1.5">

@@ -3,7 +3,8 @@ import { forensicChecks, forensicInputFor, formatForensicMessage, FORENSIC_CHECK
 import { listScanMembers, formatScansMessage } from './scans.service';
 import { getOverview, formatOverviewMessage } from './overview.service';
 import { escapeHtml, sendTo, telegramApi } from './telegram.service';
-import { listCompanies, type Company } from './turso.service';
+import { listCompanies, setWatch, type Company, type Tier } from './turso.service';
+import { addOrPromote, formatCoverage } from './coverage.service';
 import { listSignals, listBoardMeetings, listFinancials } from './market-store.service';
 import { formatSignalsMessage } from './signals.service';
 import { assembleBrief, buildBrief } from './briefs.service';
@@ -81,7 +82,10 @@ export const HELP = [
   '/fda [TICKER] — US FDA events, last 90 days',
   '/signals [TICKER] — insider trades and deals, last 14 days',
   '/ask [TICKER] question — ask the transcripts',
-  '/watchlist — tracked companies',
+  '/watchlist — companies you watch (they send alerts)',
+  '/watch TICKER · /unwatch TICKER — alerts on or off',
+  '/add TICKER [deep|covered|listed] — track a company (default deep: transcripts too)',
+  '/coverage — how many companies at each tier',
   '',
   'Tickers can be partial: <code>/val morepen</code>, <code>/brief sun</code>.',
 ].join('\n');
@@ -91,7 +95,8 @@ export const COMMANDS = [
   ['val', 'Valuation vs 2-year range'], ['holdings', 'Shareholding changes'], ['orders', 'Order wins'],
   ['forensic', 'Accounting checks'], ['scans', 'Fundamental and holdings scans'], ['overview', 'Business and growth catalysts'],
   ['fda', 'US FDA events'], ['signals', 'Insider trades and deals'], ['ask', 'Ask the transcripts'],
-  ['watchlist', 'Tracked companies'], ['help', 'All commands'],
+  ['watchlist', 'Watched companies'], ['watch', 'Alerts on for a company'], ['unwatch', 'Alerts off'],
+  ['add', 'Track a company'], ['coverage', 'Coverage by tier'], ['help', 'All commands'],
 ].map(([command, description]) => ({ command, description }));
 
 // ── Handlers ──────────────────────────────────────────────────────────────────
@@ -113,8 +118,25 @@ export async function handleCommand(cmd: Command): Promise<string> {
     case 'help':
       return HELP;
 
-    case 'watchlist':
-      return `<b>Tracked</b>\n${companies.map(c => `  ${escapeHtml(c.ticker)} — ${escapeHtml(c.name)}`).join('\n')}`;
+    case 'watchlist': {
+      // 2026-12-15: watched companies (alerts); /coverage for the rest
+      const w = companies.filter(c => c.watch);
+      return `<b>Watched</b> (${w.length} of ${companies.length} tracked)\n${w.map(c => `  ${escapeHtml(c.ticker)} — ${escapeHtml(c.name)} · ${c.tier}`).join('\n')}`;
+    }
+    case 'watch':
+    case 'unwatch': {
+      const t = await needTicker(cmd.args, companies, `Usage: /${cmd.name} MOREPENLAB`);
+      await setWatch(t, cmd.name === 'watch');
+      return cmd.name === 'watch' ? `👀 Watching <b>${escapeHtml(t)}</b>: its alerts come here now.` : `${escapeHtml(t)}: alerts off (still tracked).`;
+    }
+    case 'add': {
+      const [sym, tierArg] = cmd.args.split(/\s+/);
+      if (!sym) return 'Usage: /add TICKER [deep|covered|listed]';
+      const tier = (['deep', 'covered', 'listed'].includes((tierArg ?? '').toLowerCase()) ? tierArg.toLowerCase() : 'deep') as Tier;
+      return addOrPromote(sym, tier);
+    }
+    case 'coverage':
+      return formatCoverage();
 
     case 'brief': {
       const t = await needTicker(cmd.args, companies, 'Usage: /brief MOREPENLAB');

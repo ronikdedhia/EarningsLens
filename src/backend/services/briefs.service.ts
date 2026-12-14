@@ -4,7 +4,8 @@ import {
   upsertBoardMeeting, listBoardMeetings, markBriefSent, listFinancials, listSignals,
   recentWatchFor, latestIngestedQuarter,
 } from './market-store.service';
-import { listCompanies, getPromises, getRedFlags, getCompany, type GuidancePromiseRow, type RedFlagRow } from './turso.service';
+import { listCompanies, watchedTickers, getPromises, getRedFlags, getCompany, type GuidancePromiseRow, type RedFlagRow } from './turso.service';
+import { marketBoardMeetings } from './market-feeds.service';
 import { buildQuarterViews, preferredViews, summaryLines, crore, type QuarterView } from './financials.service';
 import { getValuation, valuationLines } from './valuation.service';
 import { listShareholding, compareHoldings, formatHoldingsMessage } from './shareholding.service';
@@ -15,8 +16,24 @@ import type { SignalRow } from './market-store.service';
 // ── Board meetings ────────────────────────────────────────────────────────────
 
 export async function syncBoardMeetings(opts: { tickers?: string[]; daysAhead?: number } = {}): Promise<{ stored: number; failures: string[] }> {
-  const tickers = opts.tickers ?? (await listCompanies()).map(c => c.ticker);
   const today = istDate(new Date());
+  if (!opts.tickers) {
+    // 2026-12-15 (coverage plan, phase 2): one market-wide call, kept to tracked companies
+    try {
+      const tracked = new Set((await listCompanies()).map(c => c.ticker));
+      let n = 0;
+      for (const m of await marketBoardMeetings(addDays(today, -7), addDays(today, opts.daysAhead ?? 45))) {
+        if (!tracked.has(m.symbol)) continue;
+        await upsertBoardMeeting({ ticker: m.symbol, meetingDate: m.meetingDate, purpose: m.purpose, description: m.description, isResults: m.isResults });
+        n++;
+      }
+      return { stored: n, failures: [] };
+    } catch (err) {
+      console.error('[meetings] market-wide call failed, falling back per company:', describeFetchError(err));
+      opts = { ...opts, tickers: (await listCompanies()).filter(c => c.tier === 'deep' || c.watch).map(c => c.ticker) };
+    }
+  }
+  const tickers = opts.tickers ?? [];
   const from = istNoon(addDays(today, -7));
   const to = istNoon(addDays(today, opts.daysAhead ?? 45));
   let stored = 0;
@@ -161,7 +178,8 @@ export async function assembleBrief(ticker: string, meetingDate: string, descrip
 export async function sendResultsBriefs(): Promise<{ sent: string[]; failures: string[] }> {
   const sync = await syncBoardMeetings();
   const tomorrow = addDays(istDate(new Date()), 1);
-  const meetings = (await listBoardMeetings(tomorrow, tomorrow)).filter(m => !m.briefSentAt);
+  const watched = await watchedTickers();   // 2026-12-15: briefs only for watched companies
+  const meetings = (await listBoardMeetings(tomorrow, tomorrow)).filter(m => !m.briefSentAt && watched.has(m.ticker));
   const sent: string[] = [];
   const failures = [...sync.failures];
   for (const m of meetings) {

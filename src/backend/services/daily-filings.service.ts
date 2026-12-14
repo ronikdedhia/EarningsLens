@@ -1,5 +1,6 @@
 import axios from 'axios';
-import { getBseCode, setBseCode, listCompanies } from './turso.service';
+import { getBseCode, setBseCode, listCompanies, type Tier } from './turso.service';
+import { marketAnnouncements } from './market-feeds.service';
 import { fetchNseAnnouncements, describeFetchError, istDate } from './nse.service';
 import { STATIC_BSE_CODES } from '../watchlist';
 
@@ -17,6 +18,7 @@ export interface RawBseFiling {
   filingDate:     string;   // ISO YYYY-MM-DD
   pdfUrl:         string;   // NSE archive URL, or BSE AttachHis/AttachLive URL
   filedAt?:       string;   // "YYYY-MM-DD HH:MM:SS" IST when the exchange gives a time
+  tier?:          Tier;     // 2026-12-15: decides how much AI work the filing gets
 }
 
 export interface FetchFailure {
@@ -139,7 +141,31 @@ export async function scrapeFilingsForDate(targetDate?: Date): Promise<ScrapeRes
   const to   = new Date(targetDate ?? Date.now());
   const from = new Date(to.getTime() - 24 * 60 * 60 * 1000);
 
-  const companies = await listCompanies();
+  const all = await listCompanies();
+  // 2026-12-15 (coverage plan, phase 2): one market-wide call for the whole window, then keep the
+  // tracked companies. Only if that fails does it fall back to one call per company, and then only
+  // for deep or watched companies (a per-company loop over the whole market would take hours).
+  const tracked = new Map(all.map(c => [c.ticker, c]));
+  try {
+    const rows = await marketAnnouncements(istDate(from), istDate(to));
+    const filings: RawBseFiling[] = rows.filter(a => tracked.has(a.symbol)).map(a => ({
+      ticker:         a.symbol,
+      bseCode:        tracked.get(a.symbol)?.bseCode ?? '',
+      attachmentName: a.pdfUrl.split('/').pop() ?? '',
+      title:          a.text ? `${a.category}: ${a.text}` : a.category,
+      bseCategory:    a.category,
+      filingDate:     a.filingDate || istDate(to),
+      pdfUrl:         a.pdfUrl,
+      filedAt:        a.filedAt || undefined,
+      tier:           tracked.get(a.symbol)?.tier,
+    }));
+    console.log(`[scrape] market-wide: ${rows.length} announcements, ${filings.length} for ${all.length} tracked companies`);
+    return { filings, failures: [], companies: all.length };
+  } catch (err) {
+    console.error('[scrape] market-wide announcements failed, falling back per company:', describeFetchError(err));
+  }
+
+  const companies = all.filter(c => c.tier === 'deep' || c.watch);
   console.log(`[scrape] ${companies.length} companies, window: ${istDate(from)} → ${istDate(to)}`);
   const filings: RawBseFiling[] = [];
   const failures: FetchFailure[] = [];
@@ -150,7 +176,7 @@ export async function scrapeFilingsForDate(targetDate?: Date): Promise<ScrapeRes
     const bseCode = company.bseCode ?? await resolveBseCode(company.ticker) ?? '';
 
     try {
-      const rows = await fetchNseFilings(company.ticker, bseCode, from, to);
+      const rows = (await fetchNseFilings(company.ticker, bseCode, from, to)).map(r => ({ ...r, tier: company.tier }));
       console.log(`${tag} NSE → ${rows.length} filings`);
       filings.push(...rows);
       continue;
@@ -162,7 +188,7 @@ export async function scrapeFilingsForDate(targetDate?: Date): Promise<ScrapeRes
         continue;
       }
       try {
-        const rows = await fetchBseFilings(company.ticker, bseCode, from, to);
+        const rows = (await fetchBseFilings(company.ticker, bseCode, from, to)).map(r => ({ ...r, tier: company.tier }));
         console.log(`${tag} ${nseMsg}; BSE (${bseCode}) → ${rows.length} filings`);
         filings.push(...rows);
       } catch (bseErr) {

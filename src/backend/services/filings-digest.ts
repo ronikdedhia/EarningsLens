@@ -29,6 +29,7 @@ export interface DigestInput {
   newCount:     number;           // filings not seen before
   processed:    DigestFiling[];
   unclassified: Array<{ ticker: string; title: string }>;
+  others?:      number;           // 2026-12-15: new filings of tracked but unwatched companies (counted, not listed)
 }
 
 export function truncateTitle(title: string, max = 100): string {
@@ -56,7 +57,8 @@ function groupByTicker<T extends { ticker: string }>(items: T[]): Map<string, T[
  * case now gets its own message, and fetch failures name the actual error.
  */
 export function buildDigest(d: DigestInput): string[] {
-  const header = `📋 <b>EarningsLens</b> — ${escapeHtml(d.targetDate)}`;
+  const header = `📋 <b>EarningsLens</b> — ${escapeHtml(d.targetDate)}` +
+    (d.others ? `\n<i>+${d.others} filings from other tracked companies (Daily Feed)</i>` : '');
 
   if (d.companies === 0) {
     return [`${header}\nNo companies are tracked yet — nothing to scan.`];

@@ -33,6 +33,6 @@ export async function getSectorEvolution(sector: string): Promise<SectorNarrativ
 }
 
 export async function listAvailableSectors(): Promise<string[]> {
-  const companies = await listCompanies();
+  const companies = await listCompanies(['deep']);   // sectors with transcripts
   return [...new Set(companies.map(c => c.sector))].sort();
 }

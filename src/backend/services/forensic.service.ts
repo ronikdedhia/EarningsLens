@@ -1,4 +1,5 @@
-import { db, listCompanies, getDailyFilings } from './turso.service';
+import { db, listCompanies, getDailyFilings, watchedTickers, firstTimeTickers, markChecked } from './turso.service';
+import { mapLimit } from '../utils/concurrency';
 import { escapeHtml } from './telegram.service';
 import { crore, prevQuarterEnd } from './financials.service';
 import { listFinancials, latestPledge, type FinancialRow } from './market-store.service';
@@ -221,10 +222,13 @@ export async function runForensic(opts: { tickers?: string[] } = {}): Promise<{ 
   const companies = (await listCompanies()).filter(c => !opts.tickers || opts.tickers.includes(c.ticker));
   const stored = await listForensicFlags();
   const firstRun = !stored.length;
+  const watched = await watchedTickers();   // 2026-12-15: alerts only for watched companies
+  const baseline = await firstTimeTickers('forensic_at');   // a company's first run is a baseline
   const messages: string[] = [];
   const failures: string[] = [];
+  const checked: string[] = [];
   let flagged = 0;
-  for (const c of companies) {
+  await mapLimit(companies, 8, async c => {
     try {
       const { flags } = forensicChecks(await forensicInputFor(c.ticker, c.sector));
       const prev = stored.filter(s => s.ticker === c.ticker);
@@ -240,12 +244,16 @@ export async function runForensic(opts: { tickers?: string[] } = {}): Promise<{ 
       ];
       if (stmts.length) await db().batch(stmts, 'write');
       if (flags.length) flagged++;
+      checked.push(c.ticker);
       const fresh = newOrWorse(prev, flags).filter(f => f.severity !== 'Low');
-      if (!firstRun && fresh.length) messages.push(formatForensicMessage(c.ticker, fresh, { title: 'new accounting flags' }));
+      if (!firstRun && !baseline.has(c.ticker) && fresh.length && watched.has(c.ticker)) {
+        messages.push(formatForensicMessage(c.ticker, fresh, { title: 'new accounting flags' }));
+      }
     } catch (err) {
       failures.push(`${c.ticker}: ${String((err as Error).message ?? err).slice(0, 80)}`);
     }
-  }
+  });
+  await markChecked('forensic_at', checked.filter(t => baseline.has(t)));
   if (firstRun && flagged) messages.push(`🧾 <b>Forensic checks</b> set up: ${flagged} of ${companies.length} companies have flags. New or worse ones will be sent from now on.`);
   return { messages, flagged, failures };
 }

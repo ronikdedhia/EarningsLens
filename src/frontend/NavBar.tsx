@@ -21,6 +21,9 @@ const NAV: NavItem[] = [
   { href: '/scorecard',   label: 'Scorecard',    icon: '▤', requiresAuth: true  },
   { href: '/company',     label: 'Company',      icon: '◧', requiresAuth: true  },
   { href: '/scans',       label: 'Scans',        icon: '⧉', requiresAuth: true  },
+  { href: '/results',     label: 'Results',      icon: '◷', requiresAuth: true  },
+  { href: '/market',      label: 'Market',       icon: '▥', requiresAuth: true  },
+  { href: '/relative',    label: 'Relative',     icon: '⇅', requiresAuth: true  },
 ];
 
 export default function NavBar() {

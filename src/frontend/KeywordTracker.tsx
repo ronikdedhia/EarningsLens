@@ -20,7 +20,7 @@ const dim = { color: 'rgba(255,255,255,0.35)' };
 const dimmer = { color: 'rgba(255,255,255,0.22)' };
 
 export default function KeywordTracker() {
-  const tickers = useCompanyTickers();
+  const tickers = useCompanyTickers('deep');   // transcripts: deep coverage only
   const [input, setInput]           = useState('');
   const [ticker, setTicker]         = useState('');
   const [data, setData]             = useState<DataPoint[]>([]);

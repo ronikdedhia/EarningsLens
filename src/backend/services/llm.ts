@@ -1,4 +1,5 @@
 import { ChatGroq } from '@langchain/groq';
+import { countLlm, tokensFromResult } from './usage.service';
 
 // Groq shut down llama-3.1-8b-instant and llama-3.3-70b-versatile on 2026-08-16
 // (https://console.groq.com/docs/deprecations). Model IDs live in env so the next
@@ -36,6 +37,8 @@ export function chatModel(
     // 5xx retries here; 429s are waited out in withLlmSlot with Groq's own delay.
     maxRetries: 2,
     ...(reasoning ? { reasoningEffort: 'low' as const } : {}),
+    // 2026-12-15: token counts per job step (usage.service.ts)
+    callbacks: [{ handleLLMEnd: (output: unknown) => countLlm(tier, tokensFromResult(output)) }],
   });
 }
 

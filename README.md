@@ -196,10 +196,34 @@ Fixed rules over the tracked companies, re-run by the 16:00 job (2026-12-14). Ea
 - **Forensic flags** tab: every stored flag across companies.
 - Telegram gets one message when a company enters or leaves a fundamental scan. Holdings changes already have their own per-company message, so holdings scans aren't sent again. A scan with missing data counts as "not enough data", never as a match.
 
+### Coverage tiers ✦ NEW
+Every company has a tier (2026-12-15, [docs/COVERAGE_PLAN.md](docs/COVERAGE_PLAN.md)):
+- **listed** — exchange data only: prices, results XBRL, shareholding, pledges, insider trades, deals, filings with rule-based tags, fundamentals, scans, forensic checks. No AI.
+- **covered** — the above, plus AI classification of filings the rules can't place, and summaries of importance 4–5 filings (capped per day).
+- **deep** — the above, plus transcripts: Research, red flags, promises, sentiment, management, overview. New deep companies get their last 4 transcripts from the deep queue, `DEEP_PER_DAY` (1) a day.
+- **watch** (a flag on any tier) — only watched companies send Telegram alerts (results, holdings, signals, forensic, scans, overviews, results-day briefs). The filings digest counts the rest.
+
+The daily job reads NSE market-wide (one call per data type: announcements, insider filings, SAST, bulk/block deals, board meetings, results filings, shareholding filings, pledges, and the daily price file for every stock), so its time no longer grows with the number of companies. Each step's seconds, NSE calls and Groq tokens are written to `job_runs` (`/version`, `npm run check-deploy`).
+
+### Results Tracker `/results` ✦ NEW
+Every tracked company's results for the quarter being reported: revenue and PAT growth on the same basis a year earlier, EBITDA margin change, and the stock's move against NIFTY 50 the session after filing and over 5 sessions. Sort by any column, filter by sector or watched.
+
+### Market `/market` ✦ NEW
+The last session across tracked companies: NIFTY 50, NIFTY 500 and 16 sector indices (day, week, year), advances vs declines, new 52-week highs and lows (split-adjusted), sector moves and the top gainers and losers.
+
+### Relative Performance `/relative` ✦ NEW
+Each stock and sector against the Nifty 500 over 1 week, 1 month, 3 months, 6 months and 1 year. Sectors are the equal-weight average of the tracked stocks in them; click one to see its stocks. Returns compound NSE's adjusted closes, so splits and bonuses don't distort them.
+
+### Most Scan Matched ✦ NEW
+The first tab of `/scans`: companies sorted by how many scans they're in, with the scans named.
+
+### Saturday digest ✦ NEW
+09:00 IST every Saturday, one Telegram message: the week's results (watched companies in full, the best and worst 3 of the rest by profit growth), scan entries and exits, new Medium/High forensic flags, holdings changes, and the coverage counts. The same job keeps the transcript store inside the free Qdrant cluster (8-bit vectors in memory, 8 quarters per company).
+
 ### Telegram bot ✦ NEW
 Two-way bot on the same token as the alerts (webhook at `/api/telegram/webhook`, verified by Telegram's secret-token header; only `TELEGRAM_CHAT_ID` and `TELEGRAM_ALLOWED_CHAT_IDS` get answers):
 
-`/brief` · `/results` · `/val` · `/holdings` · `/forensic` · `/scans [TICKER]` · `/overview` · `/orders` · `/fda` · `/signals` · `/ask [TICKER] question` · `/watchlist` · `/help`
+`/brief` · `/results` · `/val` · `/holdings` · `/forensic` · `/scans [TICKER]` · `/overview` · `/orders` · `/fda` · `/signals` · `/ask [TICKER] question` · `/watchlist` · `/watch` · `/unwatch` · `/add TICKER [tier]` · `/coverage` · `/help`
 
 Tickers can be partial (`/val sun`, `/brief morepen`). The webhook and command menu are registered when the Render server starts.
 
@@ -260,6 +284,9 @@ Also: `query_log` collection — every RAG query as a vector for semantic dedup.
 **`forensic_flags`** — current forensic flag per company and check, with first-seen date  
 **`scan_members`** — companies in each fundamental/holdings scan at the last run, with since date  
 **`company_overviews`** — LLM business overview and growth catalysts per company, with the call quarter it came from  
+**`scan_history`** — scan entries and exits over time (the Saturday digest)  
+**`views_cache`** — Market, Relative Performance, Results Tracker and Most Scan Matched, built by the daily job  
+`companies` also holds `tier`, `watch`, `backfilled_at` (history loaded), `deep_checked_at`, `scanned_at`, `forensic_at`; `quarter_index.pruned_at` marks transcripts removed from Qdrant  
 **`board_meetings`** — NSE board meetings; `brief_sent_at` marks the results-day brief  
 **`market_signals`** — insider trades, SAST, pledge snapshots, bulk/block deals  
 **`fda_events`** — US FDA events per pharma ticker (openFDA + NSE disclosures)  
@@ -295,7 +322,9 @@ NSE blocks Render's servers (HTTP 403 since 2026-11-18), so the NSE jobs run on 
 
 | Time (IST) | Job | What it does |
 |------------|-----|--------------|
-| Daily 16:00 | `daily` | Filings, signals, results, FDA, orders, shareholding, prices, analysis catch-up, price reactions, forensic checks, scans, company overviews |
+| Daily 16:00 | `daily` | Filings, signals, results, FDA, orders, shareholding, prices (all market-wide), analysis catch-up, price reactions, forensic checks, scans, views, history for new companies (10 min), deep queue, company overviews |
+| Saturday 09:00 | `weekly` | Saturday digest; Qdrant upkeep |
+| On demand | `coverage` | Adds companies (`-f seed="nifty500:listed nifty50:deep"`, or `all:listed` for every NSE equity) and loads their history for up to 40 min. Re-run until `/coverage` shows nothing left to load. `gh workflow run jobs.yml -f job=coverage -f seed="…"` |
 | Once | `backfill-checks` | `db:init`, then re-reads every results XBRL (balance sheet + cash flow), 8 quarters of shareholding, announcement tags on stored filings, and a silent first forensic/scan run. `gh workflow run jobs.yml -f job=backfill-checks` |
 | Daily 19:00 | `evening` | Results-day briefs for board meetings tomorrow |
 | Friday 12:00 | `refresh` | New transcripts for the last 2 quarters of every company |
@@ -380,6 +409,13 @@ npm run dev
 | `ANALYSIS_CATCHUP_PER_DAY` | `3` | Quarters the daily job analyses when promises/red flags are missing |
 | `OVERVIEW_PER_DAY` | `2` | Company overviews the daily job rebuilds after new calls (about 5 Groq calls each) |
 | `OVERVIEW_MAX_WINDOWS` | `4` | Transcript parts an overview reads (prepared remarks first) |
+| `DEEP_PER_DAY` | `1` | New deep-coverage companies whose last 4 transcripts the daily job ingests |
+| `FILING_CLASSIFY_PER_RUN` | `300` | Filings the model classifies per run (after the rules; listed-tier filings never) |
+| `FILING_SUMMARIES_PER_DAY` | `40` | Filing PDFs summarised per run (deep: importance 3+, covered: 4+) |
+| `BACKFILL_MINUTES_DAILY` | `10` | Time the daily job spends loading history for new companies |
+| `COVERAGE_BACKFILL_MINUTES` | `40` | Time the `coverage` job spends loading history |
+| `PRICE_HISTORY_DAYS` / `PRICE_BACKFILL_MINUTES` | `730` / `15` | Price history kept, and time per run to fill it (newest sessions first) |
+| `TRANSCRIPT_QUARTERS_KEPT` | `8` | Transcript quarters per company kept in Qdrant |
 | `VOYAGE_API_KEY` | — | Voyage AI key — enables `voyage-finance-2` embeddings (1024-dim). Requires Qdrant collection delete + full re-ingest when switching from HuggingFace. |
 | `COHERE_API_KEY` | — | Cohere key — enables reranking in RAG. Silently skipped if absent. |
 | `LLAMA_CLOUD_API_KEY` | — | LlamaParse key — better PDF extraction. Falls back to `pdf-parse`. |
@@ -519,6 +555,9 @@ npm run typecheck        # Typecheck backend and frontend
 | GET | `/api/company/scans` | Every scan, its rule and its members |
 | GET | `/api/company/forensic` | Stored forensic flags across companies |
 | POST | `/api/company/overview/refresh` | Rebuild one company's overview now (Groq) |
+| GET | `/api/views/results` · `/market` · `/relative` · `/most-matched` | The cached views (built daily) |
+| GET | `/api/views/coverage` | Company counts by tier |
+| GET | `/api/companies?scope=all` | Every tracked company with tier and watch (the default lists deep coverage with transcript status) |
 | POST | `/api/telegram/webhook` | Telegram bot updates (secret-token header) |
 | GET | `/health` | Backend health check |
 | GET | `/version` | Running commit, models, bot status, last job runs |

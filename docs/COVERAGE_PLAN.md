@@ -100,6 +100,24 @@ Each phase states its own done-when check, so a limit shows up as a failed check
 outage. The first paid upgrade, if needed, is Groq (deep coverage is token-bound), then Qdrant
 storage. Check current prices before upgrading. Exchange data stays free throughout.
 
+## Status (2026-12-15)
+Built in one pass: the code for phases 0–6 is in place.
+- **Phase 0 measured:** every market-wide NSE endpoint answers without a symbol. One day of
+  announcements: 453–764 rows across 300–500 companies, one call. Results filings, two weeks:
+  2,800 filings for 1,521 companies in 28 calls (12 s). Shareholding filings, one month: 2,446 in
+  one call. The pledge list (1,559 companies) carries names only; 358 of the Nifty 500 match by name.
+  The daily price file has ~3,000 rows, every main-board stock. The rules place ~30% of a day's
+  announcements without a model (15% as routine). Per-step seconds, NSE calls and Groq tokens now go
+  into `job_runs` on every daily run, which fills in the rest of the table above.
+- **Phase 1:** `companies.tier` and `companies.watch`; alerts filtered on watch; `/watch`, `/unwatch`,
+  `/add`, `/coverage`.
+- **Phase 2:** `market-feeds.service.ts`; each per-company loop now runs only as the fallback when the
+  market-wide call fails, and then only for deep or watched companies.
+- **Phases 3 and 6:** the `coverage` job seeds an index (or all of NSE) at a tier and loads history in
+  resumable 40-minute runs; the daily job adds 10 minutes a day for anything new.
+- **Phase 4:** rule classification first; listed-tier filings never reach the model; per-run caps.
+- **Phase 5:** the deep queue (1 company a day); Saturday Qdrant upkeep (int8 quantization, 8 quarters).
+
 ## Order of work
 Phases 0–2 come first, because nothing scales without them. Phase 3 delivers the visible jump (8 →
 500 companies on Scans and forensic) about two weeks in. Phase 5 then adds deep coverage at roughly

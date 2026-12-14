@@ -1,9 +1,10 @@
-import { db, listCompanies } from './turso.service';
+import { db, listCompanies, watchedTickers, firstTimeTickers, markChecked } from './turso.service';
 import { escapeHtml } from './telegram.service';
 import { listFinancials, getPriceBars, latestPledge, type SignalRow } from './market-store.service';
 import { listShareholding, type ShareholdingRow } from './shareholding.service';
 import { computeMetrics, type FundamentalMetrics } from './fundamentals.service';
 import { istDate, addDays } from './nse.service';
+import { mapLimit } from '../utils/concurrency';
 
 // 2026-12-14: fixed fundamental and holdings scans over the tracked companies, in the spirit of
 // StockScans' ready-made scans. The rules are written down here, not tuned per company. The
@@ -227,17 +228,20 @@ export async function runScans(opts: { tickers?: string[] } = {}): Promise<{ mes
   const failures: string[] = [];
   const cur: ScanMatch[] = [];
   const done = new Set<string>();
-  for (const t of tickers) {
+  await mapLimit(tickers, 8, async t => {
     try {
       cur.push(...evaluateScans(t, await scanInputFor(t)).matches);
       done.add(t);
     } catch (err) {
       failures.push(`${t}: ${String((err as Error).message ?? err).slice(0, 80)}`);
     }
-  }
+  });
   // A company that failed to load keeps its stored memberships instead of "leaving" every scan
   const stored = await listScanMembers();
   const firstRun = !stored.length;
+  const watched = await watchedTickers();   // 2026-12-15: alerts only for watched companies
+  const baseline = await firstTimeTickers('scanned_at');   // a company's first run is a baseline
+  const news = (m: ScanMatch) => !baseline.has(m.ticker);
   const prev = stored.filter(m => done.has(m.ticker));
   const { entered, left, stayed } = diffMembers(prev, cur);
   const stmts = [
@@ -247,11 +251,17 @@ export async function runScans(opts: { tickers?: string[] } = {}): Promise<{ mes
     ...stayed.map(m => ({ sql: `UPDATE scan_members SET detail = ?, updated_at = datetime('now') WHERE scan = ? AND ticker = ?`,
                           args: [m.detail, m.scan, m.ticker] })),
     ...left.map(m => ({ sql: 'DELETE FROM scan_members WHERE scan = ? AND ticker = ?', args: [m.scan, m.ticker] })),
+    // 2026-12-15: history for the Saturday digest (not on the first run: those aren't news)
+    ...(firstRun ? [] : [
+      ...entered.filter(news).map(m => ({ sql: `INSERT INTO scan_history (scan, ticker, event, detail) VALUES (?, ?, 'entered', ?)`, args: [m.scan, m.ticker, m.detail] })),
+      ...left.map(m => ({ sql: `INSERT INTO scan_history (scan, ticker, event, detail) VALUES (?, ?, 'left', '')`, args: [m.scan, m.ticker] })),
+    ]),
   ];
-  if (stmts.length) await db().batch(stmts, 'write');
+  for (let i = 0; i < stmts.length; i += 200) await db().batch(stmts.slice(i, i + 200), 'write');
   const message = firstRun
     ? (cur.length ? `🔎 <b>Scans</b> set up: ${cur.length} matches across ${new Set(cur.map(m => m.ticker)).size} companies. From now on you get entries and exits.` : null)
-    : formatScanChanges(entered, left);
+    : formatScanChanges(entered.filter(m => watched.has(m.ticker) && news(m)), left.filter(m => watched.has(m.ticker)));
+  await markChecked('scanned_at', [...done].filter(t => baseline.has(t)));
   return { message, matches: cur.length, failures };
 }
 

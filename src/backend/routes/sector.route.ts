@@ -20,7 +20,7 @@ router.get('/quarters', async (req: Request, res: Response) => {
   const { sector } = req.query as { sector?: string };
   if (!sector) return res.status(400).json({ error: 'sector required' });
 
-  const allCompanies = await listCompanies();
+  const allCompanies = await listCompanies(['deep']);
   const tickers = allCompanies
     .filter(c => c.sector.toLowerCase() === sector.toLowerCase())
     .map(c => c.ticker);

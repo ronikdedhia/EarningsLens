@@ -62,7 +62,7 @@ function saveHistory(entry: HistoryEntry) {
 const dimText = { color: 'rgba(255,255,255,0.45)' };
 
 export default function QueryInterface() {
-  const tickers         = useCompanyTickers();
+  const tickers         = useCompanyTickers('deep');   // transcripts: deep coverage only
   const allQuarters     = useAvailableQuarters();
   const [query, setQuery]               = useState('');
   const [ticker, setTicker]             = useState('');

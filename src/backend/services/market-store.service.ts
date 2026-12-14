@@ -25,6 +25,44 @@ export async function savePriceBars(ticker: string, bars: DailyBar[]): Promise<v
   }
 }
 
+/** 2026-12-15: one session's bars for many stocks, 200 rows per write batch. */
+export async function savePriceRows(rows: Array<{ ticker: string } & DailyBar>): Promise<void> {
+  for (let i = 0; i < rows.length; i += 200) {
+    await db().batch(rows.slice(i, i + 200).map(b => ({
+      sql: `INSERT INTO price_history (ticker, trade_date, close, prev_close) VALUES (?, ?, ?, ?)
+            ON CONFLICT (ticker, trade_date) DO UPDATE SET close = excluded.close, prev_close = excluded.prev_close`,
+      args: [b.ticker, b.date, b.close, b.prevClose],
+    })), 'write');
+  }
+}
+
+/** Rows stored per trading date in [from, to]. */
+export async function priceCountsByDate(fromIso: string, toIso: string): Promise<Map<string, number>> {
+  const { rows } = await db().execute({
+    sql: 'SELECT trade_date, COUNT(*) AS n FROM price_history WHERE trade_date BETWEEN ? AND ? GROUP BY trade_date',
+    args: [fromIso, toIso],
+  });
+  return new Map(rows.map(r => [String(r.trade_date), Number(r.n)]));
+}
+
+/** Closes and previous closes for many tickers since a date (one query). */
+export async function getPriceBarsMany(tickers: string[], fromIso: string): Promise<Map<string, DailyBar[]>> {
+  const out = new Map<string, DailyBar[]>();
+  for (let i = 0; i < tickers.length; i += 400) {
+    const chunk = tickers.slice(i, i + 400);
+    const { rows } = await db().execute({
+      sql: `SELECT ticker, trade_date AS date, close, prev_close AS prevClose FROM price_history
+            WHERE trade_date >= ? AND ticker IN (${chunk.map(() => '?').join(',')}) ORDER BY ticker, trade_date`,
+      args: [fromIso, ...chunk],
+    });
+    for (const r of rows) {
+      const t = String(r.ticker);
+      (out.get(t) ?? out.set(t, []).get(t)!).push({ date: String(r.date), close: Number(r.close), prevClose: Number(r.prevClose) });
+    }
+  }
+  return out;
+}
+
 export async function getPriceBars(ticker: string, fromIso: string): Promise<DailyBar[]> {
   const { rows } = await db().execute({
     sql: `SELECT trade_date AS date, close, prev_close AS prevClose FROM price_history
@@ -250,6 +288,42 @@ export async function upsertFinancials(f: FinancialRow): Promise<boolean> {
     ],
   });
   return res.rowsAffected > 0;
+}
+
+/** 2026-12-15: every company's rows for the given quarter ends (Results Tracker: this quarter and a year earlier). */
+export async function listFinancialsForPeriods(periodEnds: string[]): Promise<FinancialRow[]> {
+  if (!periodEnds.length) return [];
+  const { rows } = await db().execute({
+    sql: `SELECT ticker, quarter, period_end, basis, revenue, other_income, finance_costs, depreciation,
+                 exceptional, pbt, pat, eps, ebitda, shares, debt, cash, NULL AS statements, filed_at, seq_id, source_url
+          FROM quarterly_financials WHERE period_end IN (${periodEnds.map(() => '?').join(',')})`,
+    args: periodEnds,
+  });
+  return rows.map(r => toFinancialRow(r as unknown as Record<string, unknown>));
+}
+
+/** Results filed since a date (the Saturday digest and the tracker's season). */
+export async function listFinancialsFiledSince(sinceIso: string): Promise<FinancialRow[]> {
+  const { rows } = await db().execute({
+    sql: `SELECT ticker, quarter, period_end, basis, revenue, other_income, finance_costs, depreciation,
+                 exceptional, pbt, pat, eps, ebitda, shares, debt, cash, NULL AS statements, filed_at, seq_id, source_url
+          FROM quarterly_financials WHERE filed_at >= ?`,
+    args: [sinceIso],
+  });
+  return rows.map(r => toFinancialRow(r as unknown as Record<string, unknown>));
+}
+
+function toFinancialRow(r: Record<string, unknown>): FinancialRow {
+  const n = (v: unknown) => (v == null ? null : Number(v));
+  return {
+    ticker: String(r.ticker), quarter: String(r.quarter), periodEnd: String(r.period_end),
+    basis: r.basis as FinancialRow['basis'],
+    revenue: n(r.revenue), otherIncome: n(r.other_income), financeCosts: n(r.finance_costs),
+    depreciation: n(r.depreciation), exceptional: n(r.exceptional), pbt: n(r.pbt), pat: n(r.pat),
+    eps: n(r.eps), ebitda: n(r.ebitda), shares: n(r.shares), debt: n(r.debt), cash: n(r.cash),
+    statements: parseStatements(r.statements),
+    filedAt: String(r.filed_at ?? ''), seqId: Number(r.seq_id), sourceUrl: String(r.source_url ?? ''),
+  };
 }
 
 export async function listFinancials(ticker: string): Promise<FinancialRow[]> {

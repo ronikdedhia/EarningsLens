@@ -1,6 +1,7 @@
 import { xbrlFacts, num } from '../utils/xbrl';
 import { escapeHtml } from './telegram.service';
-import { fetchResultFilings, fetchLegacyResultFilings, nseArchiveText, type NseResultFiling } from './nse.service';
+import { fetchResultFilings, fetchLegacyResultFilings, nseArchiveText, istDate, addDays, type NseResultFiling } from './nse.service';
+import { marketResultFilings } from './market-feeds.service';
 import { knownResultUrls, upsertFinancials, listFinancials, type FinancialRow, type Statements } from './market-store.service';
 import { getPromises, listCompanies, type GuidancePromiseRow } from './turso.service';
 
@@ -276,19 +277,40 @@ export interface NewResult {
 // TTM figures at the start of a 2-year valuation window need the four quarters before it.
 const LEGACY_FROM = '2023-09-30';
 
-export async function syncFinancials(opts: { tickers?: string[]; notifyOlderThanDays?: number; includeLegacy?: boolean; reparse?: boolean } = {}): Promise<{ stored: number; messages: NewResult[]; failures: string[] }> {
-  const tickers = opts.tickers ?? (await listCompanies()).map(c => c.ticker);
+export async function syncFinancials(opts: { tickers?: string[]; notifyOlderThanDays?: number; includeLegacy?: boolean; reparse?: boolean;
+                                             sinceDays?: number } = {}): Promise<{ stored: number; messages: NewResult[]; failures: string[] }> {
   const messages: NewResult[] = [];
   const failures: string[] = [];
   let stored = 0;
   // Only announce quarters filed recently; a backfill shouldn't post two years of results.
   const announceSince = Date.now() - (opts.notifyOlderThanDays ?? 7) * 86_400_000;
 
+  // 2026-12-15 (coverage plan, phase 2): the daily run reads the results filings NSE broadcast in
+  // the last few days, market-wide, and fetches XBRL only for tracked companies that filed.
+  let preloaded: Map<string, NseResultFiling[]> | null = null;
+  let tickers = opts.tickers;
+  if (!tickers && !opts.includeLegacy && !opts.reparse) {
+    try {
+      const tracked = new Set((await listCompanies()).map(c => c.ticker));
+      const today = istDate(new Date());
+      preloaded = new Map();
+      for (const f of await marketResultFilings(addDays(today, -(opts.sinceDays ?? 7)), today)) {
+        if (tracked.has(f.symbol)) (preloaded.get(f.symbol) ?? preloaded.set(f.symbol, []).get(f.symbol)!).push(f);
+      }
+      tickers = [...preloaded.keys()];
+    } catch (err) {
+      failures.push(`results (market-wide): ${String((err as Error).message ?? err).slice(0, 80)}`);
+      preloaded = null;
+      tickers = (await listCompanies()).filter(c => c.tier === 'deep' || c.watch).map(c => c.ticker);
+    }
+  }
+  tickers ??= (await listCompanies()).map(c => c.ticker);
+
   for (const ticker of tickers) {
     try {
       // reparse: read every XBRL again (fills columns added later, e.g. shares/debt/cash)
       const known = opts.reparse ? new Set<string>() : await knownResultUrls(ticker);
-      const filings = await fetchResultFilings(ticker);
+      const filings = preloaded?.get(ticker) ?? await fetchResultFilings(ticker);
       // Pre-Mar-2025 quarters sit on NSE's older endpoint; needed for a 2-year valuation range.
       if (opts.includeLegacy) {
         filings.push(...(await fetchLegacyResultFilings(ticker).catch(() => [])).filter(f => f.periodEnd >= LEGACY_FROM));

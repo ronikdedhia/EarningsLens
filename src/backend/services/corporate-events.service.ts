@@ -1,7 +1,8 @@
 import axios from 'axios';
 import { HumanMessage } from '@langchain/core/messages';
 import { z } from 'zod';
-import { db, listCompanies } from './turso.service';
+import { db, listCompanies, watchedTickers } from './turso.service';
+import { marketAnnouncements } from './market-feeds.service';
 import { escapeHtml } from './telegram.service';
 import { fetchNseAnnouncements, parseNseDateTime, describeFetchError, istDate, addDays, type NseAnnouncement } from './nse.service';
 import { fetchPdfText } from '../utils/pdf';
@@ -439,13 +440,30 @@ export async function syncCorporateEvents(opts: { sinceDays?: number; tickers?: 
   const fromIso = addDays(istDate(today), -days);
   const out: CorporateEventsResult = { fda: [], orders: [], messages: [], failures: [] };
   const newOrders: OrderWin[] = [];
+  const tierOf = new Map(companies.map(c => [c.ticker, c.tier]));
+  // 2026-12-15 (coverage plan, phase 2): one market-wide announcement pull for short windows (the
+  // daily run); a long backfill window keeps the per-company calls.
+  let market: Map<string, NseAnnouncement[]> | null = null;
+  if (days <= 14 && !opts.tickers) {
+    try {
+      market = new Map();
+      for (const a of await marketAnnouncements(fromIso, istDate(today))) {
+        (market.get(a.symbol) ?? market.set(a.symbol, []).get(a.symbol)!).push(a);
+      }
+    } catch (err) {
+      out.failures.push(`announcements (market-wide): ${describeFetchError(err)}`);
+      market = null;
+    }
+  }
+  // the market-wide call failed on a daily run: per-company calls, deep or watched companies only
+  const loop = market || opts.tickers || days > 14 ? tickers : companies.filter(c => c.tier === 'deep' || c.watch).map(c => c.ticker);
 
-  for (const ticker of tickers) {
+  for (const ticker of loop) {
     const fdaCfg = watchlistEntry(ticker)?.fda;
 
     // NSE announcements in ≤ 90-day pieces (one request serves FDA and orders)
-    let announcements: NseAnnouncement[] = [];
-    try {
+    let announcements: NseAnnouncement[] = market?.get(ticker) ?? [];
+    if (!market) try {
       for (let start = fromIso; start <= istDate(today); start = addDays(start, 91)) {
         const end = addDays(start, 90) < istDate(today) ? addDays(start, 90) : istDate(today);
         announcements.push(...await fetchNseAnnouncements(ticker, new Date(`${start}T12:00:00+05:30`), new Date(`${end}T12:00:00+05:30`)));
@@ -484,7 +502,8 @@ export async function syncCorporateEvents(opts: { sinceDays?: number; tickers?: 
       let method: OrderWin['method'] = value ? 'text' : 'none';
       let client = extractClient(a.text);
       let description = a.text.replace(/^.*?informed the exchange (about|regarding)\s*/i, '').slice(0, 200);
-      if (!value) {
+      // 2026-12-15: listed-tier companies get the value from the announcement text only (no PDF, no model)
+      if (!value && tierOf.get(ticker) !== 'listed') {
         try {
           const pdf = await fetchPdfText(a.pdfUrl);
           value = extractOrderValue(pdf.slice(0, 5000));
@@ -507,9 +526,10 @@ export async function syncCorporateEvents(opts: { sinceDays?: number; tickers?: 
   }
 
   if (opts.announce !== false) {
-    const fdaMsg = formatFdaMessage(out.fda);
+    const watched = await watchedTickers();   // 2026-12-15: alerts only for watched companies
+    const fdaMsg = formatFdaMessage(out.fda.filter(e => watched.has(e.ticker)));
     if (fdaMsg) out.messages.push(fdaMsg);
-    for (const o of newOrders) out.messages.push(formatOrderMessage(o, await orderSummary(o.ticker)));
+    for (const o of newOrders.filter(o => watched.has(o.ticker))) out.messages.push(formatOrderMessage(o, await orderSummary(o.ticker)));
   }
   return out;
 }

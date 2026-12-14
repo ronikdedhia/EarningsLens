@@ -51,7 +51,7 @@ export async function recordJob<T>(name: string, fn: () => Promise<T>, summarize
   try {
     const out = await fn();
     await finish(`UPDATE job_runs SET finished_at = ?, ok = 1, summary = ? WHERE id = ?`,
-      [new Date().toISOString(), summarize(out).slice(0, 500), id]);
+      [new Date().toISOString(), summarize(out).slice(0, 2000), id]);
     return out;
   } catch (err) {
     await finish(`UPDATE job_runs SET finished_at = ?, ok = 0, summary = ? WHERE id = ?`,

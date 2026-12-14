@@ -11,12 +11,18 @@ on:
     - cron: '30 10 * * *'   # 16:00 IST daily
     - cron: '30 13 * * *'   # 19:00 IST daily
     - cron: '30 6 * * 5'    # Friday 12:00 IST
+    - cron: '30 3 * * 6'    # Saturday 09:00 IST: weekly digest
   workflow_dispatch:
     inputs:
       job:
-        description: daily | evening | refresh | backfill-checks
+        description: daily | evening | refresh | weekly | coverage | backfill-checks
         required: true
         default: daily
+      seed:
+        # coverage job only: e.g. "nifty500:listed nifty50:deep" or "all:listed"; empty = just keep loading history
+        description: 'coverage: index:tier pairs to add (nifty50, niftynext50, nifty500, all)'
+        required: false
+        default: ''
 
 # Never two runs of the same job at once
 concurrency:
@@ -29,7 +35,7 @@ permissions:
 jobs:
   run:
     runs-on: ubuntu-latest
-    timeout-minutes: 50
+    timeout-minutes: 55
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -44,16 +50,21 @@ jobs:
             '30 10 * * *') echo "job=daily"   >> "$GITHUB_OUTPUT" ;;
             '30 13 * * *') echo "job=evening" >> "$GITHUB_OUTPUT" ;;
             '30 6 * * 5')  echo "job=refresh" >> "$GITHUB_OUTPUT" ;;
+            '30 3 * * 6')  echo "job=weekly"  >> "$GITHUB_OUTPUT" ;;
             *)             echo "job=${{ inputs.job }}" >> "$GITHUB_OUTPUT" ;;
           esac
       - name: Run ${{ steps.pick.outputs.job }}
         env:
           EARNINGSLENS_ENV: ${{ secrets.EARNINGSLENS_ENV }}
           JOB_HOST_LABEL: github-actions
+          # passed as data, never interpolated into the script; run-job.ts validates it
+          COVERAGE_SEED: ${{ inputs.seed }}
         run: |
           umask 077
           printf '%s\n' "$EARNINGSLENS_ENV" > .env.local
-          case "${{ steps.pick.outputs.job }}" in daily|evening|refresh|backfill-checks) ;; *) echo "unknown job"; exit 2 ;; esac
+          case "${{ steps.pick.outputs.job }}" in daily|evening|refresh|weekly|coverage|backfill-checks) ;; *) echo "unknown job"; exit 2 ;; esac
+          # 2026-12-15: tables and columns first (idempotent, a few seconds), so new code never meets an old schema
+          npx tsx scripts/init-db.ts
           npx tsx scripts/run-job.ts "${{ steps.pick.outputs.job }}"
       - name: Remove settings file
         if: always()

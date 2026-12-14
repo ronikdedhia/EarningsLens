@@ -35,3 +35,26 @@ export const TAG_LABELS: Partial<Record<FilingCategory, string>> = {
   acquisition:      'Acquisition',
   management_change:'Management change',
 };
+
+// 2026-12-15 (coverage plan, phase 4): routine filings that never need a model. At market scale
+// (~450 NSE announcements a day) these are most of the volume.
+const ROUTINE = /trading window|closure of trading|newspaper (publication|advertisement)|advertisement in newspaper|loss of (share )?certificate|duplicate (share )?certificate|issue of duplicate|regulation 74\(5\)|reg\.? 74\(5\)|certificate under regulation|compliance certificate|copy of newspaper|change in (registered office )?address|updates? on (record|book closure)|intimation of (analyst|investor) (meet|call)|schedule of (analyst|investor)|esop|esos|employee stock|allotment under .*(scheme|plan)|postal ballot notice|e-?voting|scrutini[sz]er|record date for (agm|egm)|annual secretarial compliance|statement of deviation|investor complaints|related party transactions? \(reg|book closure/i;
+const RESULTS = /financial results?|outcome of board meeting.*result|un-?audited.*results|audited.*results/i;
+
+const TAG_IMPORTANCE: Partial<Record<FilingCategory, number>> = {
+  merger_demerger: 5, order_win: 4, fund_raising: 4, auditor: 4, credit_rating: 3, dividend_buyback: 3,
+};
+
+/**
+ * Category and importance from rules alone, or null when only a model can tell.
+ * Results 5 · resignation of an auditor 5 · tags as TAG_IMPORTANCE · routine 1.
+ */
+export function ruleClassify(title: string, exchangeCategory = ''): { category: FilingCategory; importance: number } | null {
+  const text = `${exchangeCategory} ${title}`;
+  const tag = tagFromTitle(title, exchangeCategory);
+  if (tag === 'auditor' && /resign|cessation|ceased/i.test(text)) return { category: 'auditor', importance: 5 };
+  if (tag) return { category: tag, importance: TAG_IMPORTANCE[tag] ?? 3 };
+  if (RESULTS.test(text)) return { category: 'earnings', importance: 5 };
+  if (ROUTINE.test(text)) return { category: 'other', importance: 1 };
+  return null;
+}

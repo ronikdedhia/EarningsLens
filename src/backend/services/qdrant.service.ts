@@ -208,3 +208,25 @@ export async function ensureCollection(vectorSize: number) {
     ),
   );
 }
+
+// ── Size (2026-12-15, docs/COVERAGE_PLAN.md phase 5) ─────────────────────────
+
+/**
+ * 8-bit scalar quantization kept in RAM, full vectors moved to disk: about 4x less memory for
+ * search, the free cluster's tight limit. Idempotent: Qdrant re-applies the same config as a no-op.
+ */
+export async function optimizeStorage(): Promise<string> {
+  const info = await client().getCollection(COLLECTION);
+  const q = (info.config as { quantization_config?: unknown })?.quantization_config;
+  if (q) return 'already quantized';
+  await client().updateCollection(COLLECTION, {
+    vectors: { '': { on_disk: true } },
+    quantization_config: { scalar: { type: 'int8', quantile: 0.99, always_ram: true } },
+  } as Parameters<QdrantClient['updateCollection']>[1]);
+  return 'quantization on (int8, vectors on disk)';
+}
+
+export async function collectionStats(): Promise<{ points: number | null; status: string }> {
+  const info = await client().getCollection(COLLECTION);
+  return { points: (info.points_count as number | null | undefined) ?? null, status: String(info.status ?? '') };
+}

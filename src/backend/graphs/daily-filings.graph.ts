@@ -2,13 +2,13 @@ import { Annotation, StateGraph, START, END } from '@langchain/langgraph';
 import { SystemMessage, HumanMessage } from '@langchain/core/messages';
 import { scrapeFilingsForDate, type RawBseFiling, type FetchFailure } from '../services/daily-filings.service';
 import { fetchPdfText } from '../utils/pdf';
-import { isDailyFilingKnown, saveDailyFiling, type FilingInsights } from '../services/turso.service';
+import { isDailyFilingKnown, saveDailyFiling, watchedTickers, type FilingInsights } from '../services/turso.service';
 import { notifyAsync } from '../services/telegram.service';
 import { buildDigest } from '../services/filings-digest';
 import { chatModel, withLlmSlot } from '../services/llm';
 import { FilingImportanceSchema, FilingInsightsSchema, FILING_CATEGORIES } from '../schemas';
 import { updateScrapeStage } from '../routes/daily-filings.route';
-import { tagFromTitle } from '../utils/filing-tags';
+import { tagFromTitle, ruleClassify } from '../utils/filing-tags';
 
 // ── Models ────────────────────────────────────────────────────────────────────
 
@@ -19,6 +19,12 @@ function classifyModel() {
 
 function insightModel() {
   return chatModel('main', { temperature: 0.1, maxTokens: 800 }).withStructuredOutput(FilingInsightsSchema);
+}
+
+/** 2026-12-15: deep companies get summaries from importance 3, covered from 4, listed never. */
+export function wantsSummary(tier: string | undefined, importance: number): boolean {
+  if (tier === 'listed') return false;
+  return importance >= (tier === 'covered' ? 4 : IMPORTANCE_THRESHOLD);
 }
 
 // Filings scoring at/above this are worth a PDF fetch + LLM summary.
@@ -82,7 +88,20 @@ async function classifyNode(state: typeof DailyFilingsAnnotation.State) {
   const unclassified: RawBseFiling[] = [];
   const model = classifyModel();
 
+  // 2026-12-15 (coverage plan, phase 4): rules first. A filing the rules can place never reaches
+  // the model; listed-tier companies never do; the rest are capped per run.
+  const cap = Number(process.env.FILING_CLASSIFY_PER_RUN) || 300;
+  let modelCalls = 0, byRule = 0, skipped = 0;
   for (const filing of state.rawFilings) {
+    const rule = ruleClassify(filing.title, filing.bseCategory);
+    if (rule || filing.tier === 'listed' || modelCalls >= cap) {
+      const r = rule ?? { category: 'other' as const, importance: 2 };
+      if (rule) byRule++; else skipped++;
+      classified.push({ ...filing, isImportant: r.importance >= IMPORTANCE_THRESHOLD, importance: r.importance,
+        filingCat: r.category, reason: rule ? 'rule' : filing.tier === 'listed' ? 'listed tier: not classified' : 'classification cap reached' });
+      continue;
+    }
+    modelCalls++;
     try {
       const result = await withLlmSlot(() => model.invoke([
         new SystemMessage(
@@ -119,6 +138,7 @@ Also classify into: earnings | board | investor_meet | press_release | managemen
   }
 
   const important = classified.filter(c => c.isImportant).length;
+  console.log(`[classify] ${byRule} by rule, ${modelCalls} by model, ${skipped} left unclassified (listed tier or cap)`);
   updateScrapeStage('classified', `${classified.length} filings — ${important} important, ${unclassified.length} failed`);
   return { classified, unclassified };
 }
@@ -130,9 +150,17 @@ async function downloadAndInsightNode(state: typeof DailyFilingsAnnotation.State
   const model = insightModel();
 
   let pdfOk = 0, pdfFail = 0;
+  // 2026-12-15 (phase 4): who gets a PDF summary. deep: importance 3+; covered: 4+; listed: none;
+  // at most FILING_SUMMARIES_PER_DAY (40) per run, most important first.
+  const maxSummaries = Number(process.env.FILING_SUMMARIES_PER_DAY) || 40;
+  const wanted = state.classified
+    .filter(f => wantsSummary(f.tier, f.importance))
+    .sort((a, b) => b.importance - a.importance || Number(b.tier === 'deep') - Number(a.tier === 'deep'))
+    .slice(0, maxSummaries);
+  const summarise = new Set(wanted.map(f => f.pdfUrl));
   for (const filing of state.classified) {
     // Always record the filing; only download text for important ones
-    if (!filing.isImportant) {
+    if (!summarise.has(filing.pdfUrl)) {
       processed.push({ ...filing, textContent: '', insights: null, sentiment: 'neutral' });
       continue;
     }
@@ -228,14 +256,19 @@ async function saveNode(state: typeof DailyFilingsAnnotation.State) {
 // ── Telegram digest ───────────────────────────────────────────────────────────
 
 async function notifyNode(state: typeof DailyFilingsAnnotation.State) {
+  // 2026-12-15 (coverage plan): only watched companies are listed; the rest are counted
+  const watched = await watchedTickers().catch(() => null);
+  const mine = <T extends { ticker: string }>(xs: T[]) => (watched ? xs.filter(x => watched.has(x.ticker)) : xs);
+  const processed = state.processed ?? [];
   const parts = buildDigest({
     targetDate:   state.targetDate,
     companies:    state.companies,
     totalScraped: state.totalScraped,
     failures:     state.failures ?? [],
-    newCount:     state.rawFilings.length,
-    processed:    state.processed ?? [],
-    unclassified: state.unclassified ?? [],
+    newCount:     mine(state.rawFilings).length,
+    processed:    mine(processed),
+    unclassified: mine(state.unclassified ?? []),
+    others:       processed.length - mine(processed).length,
   });
   for (const part of parts) {
     try {

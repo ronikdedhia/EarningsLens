@@ -37,7 +37,7 @@ const SectorAnnotation = Annotation.Root({
 // ── Nodes ─────────────────────────────────────────────────────────────────────
 
 async function fetchChunksNode(state: typeof SectorAnnotation.State) {
-  const allCompanies = await listCompanies();
+  const allCompanies = await listCompanies(['deep']);
   const sectorCompanies = allCompanies.filter(
     c => c.sector.toLowerCase() === state.sector.toLowerCase()
   );

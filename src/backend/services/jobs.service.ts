@@ -1,7 +1,7 @@
 import { runDailyFilingsScrape } from '../graphs/daily-filings.graph';
 import { syncSignals, formatSignalsMessage } from './signals.service';
 import { syncFinancials } from './financials.service';
-import { syncPriceReactions } from './reactions.service';
+import { syncPriceReactions, syncMarketPrices, ensurePrices } from './reactions.service';
 import { sendResultsBriefs } from './briefs.service';
 import { notifyAsync, escapeHtml } from './telegram.service';
 import { updateScrapeStage } from '../routes/daily-filings.route';
@@ -9,12 +9,14 @@ import { getValuation, valuationLines } from './valuation.service';
 import { syncCorporateEvents, reclassifyVagueFdaEvents } from './corporate-events.service';
 import { syncShareholding } from './shareholding.service';
 import { runAnalysisCatchUp } from './analysis-catchup.service';
-import { ensurePrices } from './reactions.service';
-import { NIFTY, istDate, addDays, describeFetchError } from './nse.service';
-import { listCompanies } from './turso.service';
+import { NIFTY, NIFTY_500, SECTOR_INDICES, istDate, addDays, describeFetchError } from './nse.service';
+import { listCompanies, watchedTickers } from './turso.service';
 import { runForensic } from './forensic.service';
 import { runScans } from './scans.service';
 import { refreshOverviews } from './overview.service';
+import { runDeepQueue, runBackfill } from './coverage.service';
+import { buildViews } from './market-views.service';
+import { snapshot, diff, formatStep, type StepCost } from './usage.service';
 
 async function send(html: string | null) {
   if (!html) return;
@@ -37,6 +39,15 @@ export interface DailyJobsResult {
   shareholding?: number;
   forensic?:     number;   // companies with at least one forensic flag
   scans?:        number;   // scan matches across companies
+  companies?:    number;
+  steps?:        StepCost[];   // 2026-12-15 (coverage plan, phase 0): time, NSE calls and Groq tokens per step
+}
+
+/** "daily 412s, 520 co | filings 40s nse 2+0 llm 31/9.8k | …" for job_runs. */
+export function summarizeDaily(r: DailyJobsResult): string {
+  const total = (r.steps ?? []).reduce((a, s) => a + s.seconds, 0);
+  return [`${Math.round(total)}s, ${r.companies ?? '?'} co, ${r.saved} filings, ${r.financials} results, ${r.signals} signals`,
+    ...(r.steps ?? []).map(formatStep)].join(' | ');
 }
 
 let dailyInFlight: Promise<DailyJobsResult> | null = null;
@@ -44,128 +55,132 @@ let dailyInFlight: Promise<DailyJobsResult> | null = null;
 /**
  * 16:00 IST job. Each step runs even if an earlier one failed, and each step's
  * failures are reported in Telegram instead of disappearing into logs.
+ * 2026-12-15: market-wide NSE feeds (one call per data type, not per company); alerts only for
+ * watched companies; every step's cost is recorded (docs/COVERAGE_PLAN.md).
  */
 export function runDailyJobs(targetDate?: string): Promise<DailyJobsResult> {
   if (dailyInFlight) return dailyInFlight;
   dailyInFlight = (async () => {
-    const result: DailyJobsResult = { saved: 0, important: 0, signals: 0, financials: 0, reactions: 0 };
+    const result: DailyJobsResult = { saved: 0, important: 0, signals: 0, financials: 0, reactions: 0, steps: [] };
+    const step = async (name: string, detail: string, fn: () => Promise<void>) => {
+      updateScrapeStage(name, detail);
+      const t0 = Date.now(), u0 = snapshot();
+      try {
+        await fn();
+      } catch (err) {
+        console.error(`[jobs] ${name} failed:`, err);
+        if (name === 'filings') await send(`⚠️ Daily filings scrape failed: ${escapeHtml(String((err as Error).message ?? err).slice(0, 200))}`);
+      }
+      const cost = { step: name, seconds: (Date.now() - t0) / 1000, usage: diff(u0) };
+      result.steps!.push(cost);
+      console.log(`[jobs] ${formatStep(cost)}`);
+    };
+    const companies = await listCompanies();
+    result.companies = companies.length;
+    const watched = await watchedTickers();
 
-    try {
+    await step('filings', 'NSE filings, market-wide', async () => {
       Object.assign(result, await runDailyFilingsScrape(targetDate));
-    } catch (err) {
-      console.error('[jobs] filings scrape failed:', err);
-      await send(`⚠️ Daily filings scrape failed: ${escapeHtml(String((err as Error).message ?? err).slice(0, 200))}`);
-    }
+    });
 
-    updateScrapeStage('signals', 'insider trades, SAST, pledges, bulk/block deals');
-    try {
+    await step('signals', 'insider trades, SAST, pledges, bulk/block deals', async () => {
       const s = await syncSignals({ sinceDays: 7 });
       result.signals = s.added.length;
-      await send(formatSignalsMessage(s.added));
+      await send(formatSignalsMessage(s.added.filter(x => watched.has(x.ticker))));
       await send(failureNote('Insider/deal fetch', s.failures));
-    } catch (err) {
-      console.error('[jobs] signals failed:', err);
-    }
+    });
 
-    updateScrapeStage('financials', 'results XBRL');
-    try {
+    await step('financials', 'results XBRL', async () => {
       const f = await syncFinancials();
       result.financials = f.stored;
-      for (const m of f.messages) {
+      for (const m of f.messages.filter(x => watched.has(x.ticker))) {
         // Valuation goes with every result: is the quarter already priced in?
         const v = await getValuation(m.ticker).then(valuationLines).catch(() => [] as string[]);
         await send(v.length ? `${m.message}\n\n<b>Valuation</b>\n${v.map(l => `  ${escapeHtml(l)}`).join('\n')}` : m.message);
       }
       await send(failureNote('Results fetch', f.failures));
-    } catch (err) {
-      console.error('[jobs] financials failed:', err);
-    }
+    });
 
-    updateScrapeStage('fda-orders', 'US FDA events and order wins');
-    try {
+    await step('fda-orders', 'US FDA events and order wins', async () => {
       const c = await syncCorporateEvents({ sinceDays: 7 });
       await reclassifyVagueFdaEvents(5).catch(() => 0);
       result.fda = c.fda.length;
       result.orders = c.orders.length;
       for (const m of c.messages) await send(m);
       await send(failureNote('FDA/orders fetch', c.failures));
-    } catch (err) {
-      console.error('[jobs] FDA/orders failed:', err);
-    }
+    });
 
-    updateScrapeStage('shareholding', 'quarterly shareholding patterns');
-    try {
+    await step('shareholding', 'quarterly shareholding patterns', async () => {
       const s = await syncShareholding();
       result.shareholding = s.stored;
       for (const m of s.messages) await send(m);
       await send(failureNote('Shareholding fetch', s.failures));
-    } catch (err) {
-      console.error('[jobs] shareholding failed:', err);
-    }
+    });
 
-    updateScrapeStage('analysis', 'promises and red flags for quarters still missing them');
-    try {
+    await step('analysis', 'promises and red flags for quarters still missing them', async () => {
       const a = await runAnalysisCatchUp(Number(process.env.ANALYSIS_CATCHUP_PER_DAY) || 3);
       if (a.done.length) console.log('[jobs] analysis catch-up:', a.done.join(', '), `(${a.remaining} left)`);
-    } catch (err) {
-      console.error('[jobs] analysis catch-up failed:', err);
-    }
+    });
 
-    // Keep every company's prices current: the web server can't reach NSE, so
-    // /val and the Scorecard read what this job stores.
-    updateScrapeStage('prices', 'daily closes');
-    try {
+    // Keep every company's prices current: the web server can't reach NSE, so /val, the Scorecard,
+    // the Market page and Relative Performance read what this job stores.
+    await step('prices', 'daily closes, market-wide', async () => {
       const today = istDate(new Date());
-      const from = addDays(today, -730);
-      const failures: string[] = [];
-      for (const t of [NIFTY, ...(await listCompanies()).map(c => c.ticker)]) {
+      const from = addDays(today, -Math.max(400, Number(process.env.PRICE_HISTORY_DAYS) || 730));
+      const p = await syncMarketPrices(from, today, companies.map(c => c.ticker));
+      if (p.remaining) console.log(`[jobs] prices: ${p.days} sessions loaded, ${p.remaining} older ones left for the next runs`);
+      const failures = [...p.failures];
+      for (const t of [NIFTY, NIFTY_500, ...SECTOR_INDICES]) {
         await ensurePrices(t, from, today).catch(err => failures.push(`${t}: ${describeFetchError(err)}`));
       }
       await send(failureNote('Price data', failures));
-    } catch (err) {
-      console.error('[jobs] prices failed:', err);
-    }
+    });
 
-    updateScrapeStage('reactions', 'price moves after events');
-    try {
+    await step('reactions', 'price moves after events', async () => {
       const r = await syncPriceReactions();
       result.reactions = r.updated;
       await send(failureNote('Price data', r.failures));
-    } catch (err) {
-      console.error('[jobs] reactions failed:', err);
-    }
+    });
 
     // 2026-12-14: forensic checks and scans read what the steps above stored (results,
     // shareholding, pledges, filings, prices), so they run after them.
-    updateScrapeStage('forensic', 'accounting checks on the filed numbers');
-    try {
+    await step('forensic', 'accounting checks on the filed numbers', async () => {
       const fz = await runForensic();
       result.forensic = fz.flagged;
       for (const m of fz.messages) await send(m);
       await send(failureNote('Forensic checks', fz.failures));
-    } catch (err) {
-      console.error('[jobs] forensic failed:', err);
-    }
+    });
 
-    updateScrapeStage('scans', 'fundamental and holdings scans');
-    try {
+    await step('scans', 'fundamental and holdings scans', async () => {
       const sc = await runScans();
       result.scans = sc.matches;
       await send(sc.message);
       await send(failureNote('Scans', sc.failures));
-    } catch (err) {
-      console.error('[jobs] scans failed:', err);
-    }
+    });
+
+    // 2026-12-15: Market page, Relative Performance, Results Tracker, Most Scan Matched
+    await step('views', 'market page, relative performance, results tracker', async () => {
+      const v = await buildViews();
+      console.log(`[jobs] views: ${v.stocks} stocks, ${v.results} results this season`);
+    });
+
+    // History for companies added since the last run (bounded, resumable; deep and covered first)
+    await step('backfill', 'history for newly tracked companies', async () => {
+      const b = await runBackfill(Number(process.env.BACKFILL_MINUTES_DAILY) || 10);
+      if (b.done) console.log(`[jobs] backfill: ${b.done} companies (${b.remaining} left)`);
+    });
 
     // LLM, last: the Groq daily cap is shared with the analysis catch-up above
-    updateScrapeStage('overviews', 'company pages after new earnings calls');
-    try {
+    await step('deep-queue', 'transcripts for new deep-coverage companies', async () => {
+      const q = await runDeepQueue(Number(process.env.DEEP_PER_DAY) || 1);
+      if (q.done.length) console.log('[jobs] deep coverage:', q.done.join(', '), `(${q.remaining} waiting)`);
+    });
+
+    await step('overviews', 'company pages after new earnings calls', async () => {
       const o = await refreshOverviews(Number(process.env.OVERVIEW_PER_DAY) || 2);
       for (const m of o.messages) await send(m);
       if (o.done.length) console.log('[jobs] overviews:', o.done.join(', '), `(${o.remaining} left)`);
-    } catch (err) {
-      console.error('[jobs] overviews failed:', err);
-    }
+    });
 
     return result;
   })().finally(() => { dailyInFlight = null; });

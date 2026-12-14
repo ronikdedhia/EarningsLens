@@ -323,6 +323,24 @@ const CREATE_TABLES = [
     PRIMARY KEY (scan, ticker)
   )`,
 
+  // 2026-12-15: scan entries and exits over time (the Saturday digest reports the week's)
+  `CREATE TABLE IF NOT EXISTS scan_history (
+    id      INTEGER PRIMARY KEY AUTOINCREMENT,
+    scan    TEXT NOT NULL,
+    ticker  TEXT NOT NULL,
+    event   TEXT NOT NULL CHECK (event IN ('entered','left')),
+    detail  TEXT NOT NULL DEFAULT '',
+    at      TEXT NOT NULL DEFAULT (datetime('now'))
+  )`,
+
+  // 2026-12-15: market page, relative performance, results tracker and most-matched, computed by
+  // the daily job (market-views.service.ts) so a page view is one row read, not 500k price rows
+  `CREATE TABLE IF NOT EXISTS views_cache (
+    name       TEXT PRIMARY KEY,
+    content    TEXT NOT NULL,
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+  )`,
+
   // 2026-12-14: LLM business overview and growth catalysts, one per company (overview.service.ts)
   `CREATE TABLE IF NOT EXISTS company_overviews (
     ticker       TEXT PRIMARY KEY,
@@ -352,6 +370,20 @@ const ADD_COLUMNS = [
   `ALTER TABLE quarterly_financials ADD COLUMN cash   REAL`,
   // 2026-12-14: rest of the balance sheet + year-to-date cash flow, JSON (forensic checks, scans)
   `ALTER TABLE quarterly_financials ADD COLUMN statements TEXT`,
+  // 2026-12-15 (coverage plan): tier = listed | covered | deep; watch = sends Telegram alerts.
+  // Existing companies get deep + watch (the defaults); new ones are inserted with explicit values.
+  `ALTER TABLE companies ADD COLUMN tier  TEXT NOT NULL DEFAULT 'deep'`,
+  `ALTER TABLE companies ADD COLUMN watch INTEGER NOT NULL DEFAULT 1`,
+  `ALTER TABLE companies ADD COLUMN exchange TEXT NOT NULL DEFAULT 'NSE'`,
+  // when the one-off history (results XBRL, shareholding) was loaded; NULL = still to do
+  `ALTER TABLE companies ADD COLUMN backfilled_at TEXT`,
+  // last time the deep queue looked for transcripts (companies without any are retried weekly)
+  `ALTER TABLE companies ADD COLUMN deep_checked_at TEXT`,
+  // first scan / forensic run for the company: its first results are a baseline, not news
+  `ALTER TABLE companies ADD COLUMN scanned_at TEXT`,
+  `ALTER TABLE companies ADD COLUMN forensic_at TEXT`,
+  // transcript quarters whose vectors were removed to stay inside the free Qdrant cluster (8 kept)
+  `ALTER TABLE quarter_index ADD COLUMN pruned_at TEXT`,
 ];
 
 // price_reactions was first created with CHECK (event_type IN ('filing','red_flag','signal')).
@@ -400,6 +432,9 @@ const CREATE_INDEXES = [
   `CREATE INDEX IF NOT EXISTS idx_signals_ticker     ON market_signals (ticker, event_date DESC)`,
   `CREATE INDEX IF NOT EXISTS idx_fda_ticker         ON fda_events (ticker, event_date DESC)`,
   `CREATE INDEX IF NOT EXISTS idx_orders_ticker      ON order_wins (ticker, announced_date DESC)`,
+  `CREATE INDEX IF NOT EXISTS idx_prices_date        ON price_history (trade_date)`,
+  `CREATE INDEX IF NOT EXISTS idx_scan_history_at    ON scan_history (at)`,
+  `CREATE INDEX IF NOT EXISTS idx_financials_period  ON quarterly_financials (period_end)`,
 ];
 
 // ── Seed companies ────────────────────────────────────────────────────────────

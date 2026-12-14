@@ -1,4 +1,4 @@
-import { db, getCompany, listCompanies, getIngestedQuarters, getDailyFilings } from './turso.service';
+import { db, getCompany, listCompanies, getIngestedQuarters, getDailyFilings, watchedTickers } from './turso.service';
 import { scrollChunks } from './qdrant.service';
 import { chunkBlocks, packWindows, quarterToInt } from '../utils/transcript';
 import { extractOverviewNotes, synthesizeOverview, type CompanyOverview, type OverviewNotes } from './groq.service';
@@ -142,7 +142,7 @@ export function formatOverviewMessage(o: StoredOverview): string {
  */
 export async function refreshOverviews(limit = 2): Promise<{ messages: string[]; done: string[]; remaining: number; stoppedByQuota: boolean }> {
   const todo: string[] = [];
-  for (const c of await listCompanies()) {
+  for (const c of await listCompanies(['deep'])) {
     const latest = (await getIngestedQuarters(c.ticker)).sort((a, b) => quarterToInt(a) - quarterToInt(b)).pop();
     if (!latest) continue;
     const cur = await getOverview(c.ticker);
@@ -150,11 +150,12 @@ export async function refreshOverviews(limit = 2): Promise<{ messages: string[];
   }
   const messages: string[] = [];
   const done: string[] = [];
+  const watched = await watchedTickers();
   for (const t of todo.slice(0, limit)) {
     try {
       const o = await buildOverview(t);
       done.push(`${t} ${o.quarter}`);
-      messages.push(formatOverviewUpdate(o));
+      if (watched.has(t)) messages.push(formatOverviewUpdate(o));
     } catch (err) {
       if (err instanceof DailyLimitError) return { messages, done, remaining: todo.length - done.length, stoppedByQuota: true };
       console.error(`[overview] ${t}:`, String(err).slice(0, 200));

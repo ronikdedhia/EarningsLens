@@ -2,10 +2,11 @@ import { xbrlFacts, num } from '../utils/xbrl';
 import { escapeHtml } from './telegram.service';
 import {
   fetchInsiderFilings, fetchSastReg29, fetchPledgeData, fetchLargeDeals, nseArchiveText,
-  parseNseDateTime, istDate, describeFetchError,
+  parseNseDateTime, istDate, addDays, describeFetchError,
 } from './nse.service';
 import { insertSignal, hasSignalKeyPrefix, latestPledge, type SignalRow } from './market-store.service';
 import { listCompanies } from './turso.service';
+import { marketInsiderFilings, marketSast, marketDeals, marketPledges, equityList, normName } from './market-feeds.service';
 import { crore } from './financials.service';
 
 // ── Parsers (pure) ────────────────────────────────────────────────────────────
@@ -206,7 +207,8 @@ export interface SignalsSyncResult {
  * Pulls insider trades, SAST disclosures, the pledge snapshot and bulk/block deals
  * for every tracked company over the last `sinceDays`.
  */
-export async function syncSignals(opts: { sinceDays?: number; tickers?: string[] } = {}): Promise<SignalsSyncResult> {
+export async function syncSignals(opts: { sinceDays?: number; tickers?: string[]; perCompany?: boolean } = {}): Promise<SignalsSyncResult> {
+  if (!opts.tickers && !opts.perCompany) return syncSignalsMarketWide(opts.sinceDays ?? 7);
   const tickers = opts.tickers ?? (await listCompanies()).map(c => c.ticker);
   const to = new Date();
   const from = new Date(to.getTime() - (opts.sinceDays ?? 7) * 86_400_000);
@@ -242,6 +244,92 @@ export async function syncSignals(opts: { sinceDays?: number; tickers?: string[]
         await keep(dealSignals(kind === 'bulk_deals' ? 'bulk_deal' : 'block_deal', ticker, await fetchLargeDeals(kind, ticker, from, to)));
       });
     }
+  }
+  return { added, failures };
+}
+
+/** Groups rows by their symbol field, keeping only tracked tickers. */
+export function bySymbol<T extends Record<string, unknown>>(rows: T[], field: string, tracked: Set<string>): Map<string, T[]> {
+  const out = new Map<string, T[]>();
+  for (const r of rows) {
+    const t = String(r[field] ?? '').trim().toUpperCase();
+    if (!tracked.has(t)) continue;
+    (out.get(t) ?? out.set(t, []).get(t)!).push(r);
+  }
+  return out;
+}
+
+/** Pledge rows carry only the company name: matched to symbols through NSE's equity list. */
+export function pledgeRowsBySymbol(rows: Array<Record<string, string | null>>, nameToSymbol: Map<string, string>, tracked: Set<string>): Map<string, Record<string, string | null>> {
+  const out = new Map<string, Record<string, string | null>>();
+  for (const r of rows) {
+    const t = nameToSymbol.get(normName(String(r.comName ?? '')));
+    if (t && tracked.has(t) && !out.has(t)) out.set(t, r);
+  }
+  return out;
+}
+
+/**
+ * 2026-12-15 (coverage plan, phase 2): the same signals from one market-wide call per type
+ * (insider, SAST, bulk deals, block deals, pledges) instead of five calls per company. A type
+ * whose market call fails falls back to per-company calls for deep or watched companies only.
+ */
+async function syncSignalsMarketWide(sinceDays: number): Promise<SignalsSyncResult> {
+  const companies = await listCompanies();
+  const tracked = new Set(companies.map(c => c.ticker));
+  const fallback = companies.filter(c => c.tier === 'deep' || c.watch).map(c => c.ticker);
+  const toIso = istDate(new Date());
+  const fromIso = addDays(toIso, -sinceDays);
+  const added: SignalRow[] = [];
+  const failures: string[] = [];
+  const keep = async (rows: SignalRow[]) => { for (const r of rows) if (await insertSignal(r)) added.push(r); };
+  const perCompany = async (what: string) => {
+    const r = await syncSignals({ sinceDays, tickers: fallback, perCompany: true });
+    added.push(...r.added.filter(s => (what === 'deals' ? /deal/.test(s.signalType) : s.signalType === what)));
+    failures.push(...r.failures);
+  };
+
+  try {
+    for (const f of (await marketInsiderFilings(fromIso, toIso)).filter(f => tracked.has(f.symbol))) {
+      if (await hasSignalKeyPrefix(`insider:${f.appId}:`)) continue;
+      try {
+        await keep(insiderSignals(f.symbol, f.appId, f.broadcast, parseInsiderXbrl(await nseArchiveText(f.xmlUrl))));
+      } catch (err) {
+        failures.push(`${f.symbol} insider ${f.appId}: ${describeFetchError(err)}`);
+      }
+    }
+  } catch (err) {
+    failures.push(`insider (market-wide): ${describeFetchError(err)}`);
+    await perCompany('insider');
+  }
+  try {
+    for (const [t, rows] of bySymbol(await marketSast(fromIso, toIso), 'symbol', tracked)) {
+      await keep(sastSignals(t, rows as Array<Record<string, string | null>>).filter(s => s.eventDate >= fromIso));
+    }
+  } catch (err) {
+    failures.push(`SAST (market-wide): ${describeFetchError(err)}`);
+  }
+  let dealsFailed = false;
+  for (const kind of ['bulk_deals', 'block_deals'] as const) {
+    try {
+      const sig = kind === 'bulk_deals' ? 'bulk_deal' : 'block_deal';
+      for (const [t, rows] of bySymbol(await marketDeals(kind, fromIso, toIso), 'BD_SYMBOL', tracked)) {
+        await keep(dealSignals(sig, t, rows as Array<Record<string, string | number | null>>));
+      }
+    } catch (err) {
+      failures.push(`${kind} (market-wide): ${describeFetchError(err)}`);
+      dealsFailed = true;
+    }
+  }
+  if (dealsFailed) await perCompany('deals');
+  try {
+    const names = new Map((await equityList()).map(e => [normName(e.name), e.symbol]));
+    for (const [t, row] of pledgeRowsBySymbol(await marketPledges(), names, tracked)) {
+      const sig = pledgeSignal(t, row, await latestPledge(t), toIso);
+      if (sig) await keep([sig]);
+    }
+  } catch (err) {
+    failures.push(`pledges (market-wide): ${describeFetchError(err)}`);
   }
   return { added, failures };
 }

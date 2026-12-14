@@ -105,9 +105,13 @@ export const SectorAnalysisSchema = z.object({
 
 // ── Daily Filings ─────────────────────────────────────────────────────────────
 
+// 2026-12-14: fund_raising … dividend_buyback added (announcement tags). Clear cases are also
+// tagged by rule from the exchange title (src/backend/utils/filing-tags.ts), which wins over the model.
 export const FILING_CATEGORIES = [
   'earnings', 'board', 'investor_meet', 'press_release',
-  'management_change', 'acquisition', 'regulatory', 'other',
+  'management_change', 'acquisition', 'regulatory',
+  'fund_raising', 'merger_demerger', 'credit_rating', 'order_win', 'auditor', 'dividend_buyback',
+  'other',
 ] as const;
 
 export const FilingImportanceSchema = z.object({
@@ -123,6 +127,36 @@ export const FilingInsightsSchema = z.object({
   sentiment:  z.enum(['positive', 'negative', 'neutral']),
   actionable: z.boolean(),
   watchFor:   z.string(),
+});
+
+// ── Company overview (2026-12-14) ─────────────────────────────────────────────
+// Lengths and counts are capped in code (overview.service.ts): a schema limit makes Groq reject
+// the whole response.
+
+/** Map step: what one transcript window says about the business. */
+export const OverviewNotesSchema = z.object({
+  business:  z.array(z.string()),   // facts: products, segments, customers, how it earns money
+  catalysts: z.array(z.object({
+    title:    z.string(),
+    detail:   z.string(),
+    evidence: z.string(),           // verbatim quote
+  })),
+  risks:     z.array(z.string()),
+});
+
+/** Reduce step: the page. */
+export const CompanyOverviewSchema = z.object({
+  business:       z.string(),
+  segments:       z.array(z.object({ name: z.string(), detail: z.string() })),
+  revenueDrivers: z.array(z.string()),
+  catalysts:      z.array(z.object({
+    title:    z.string(),
+    detail:   z.string(),
+    evidence: z.string(),
+    status:   z.string(),           // new | continuing | changed | dropped (vs the previous overview)
+  })),
+  risks:            z.array(z.string()),
+  changedSinceLast: z.string(),
 });
 
 // ── Transcript Diff ───────────────────────────────────────────────────────────

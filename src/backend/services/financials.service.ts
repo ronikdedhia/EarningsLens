@@ -1,7 +1,7 @@
 import { xbrlFacts, num } from '../utils/xbrl';
 import { escapeHtml } from './telegram.service';
 import { fetchResultFilings, fetchLegacyResultFilings, nseArchiveText, type NseResultFiling } from './nse.service';
-import { knownResultUrls, upsertFinancials, listFinancials, type FinancialRow } from './market-store.service';
+import { knownResultUrls, upsertFinancials, listFinancials, type FinancialRow, type Statements } from './market-store.service';
 import { getPromises, listCompanies, type GuidancePromiseRow } from './turso.service';
 
 // Figures come from the XBRL file attached to each results filing: the same
@@ -69,6 +69,7 @@ export function parseResultsXbrl(xml: string): ParsedResults | null {
     shares:       null,
     debt:         null,
     cash:         null,
+    statements:   null,
   };
   row.ebitda = computeEbitda(row);
 
@@ -78,7 +79,37 @@ export function parseResultsXbrl(xml: string): ParsedResults | null {
   const sum = (...xs: Array<number | null>) => (xs.every(x => x == null) ? null : xs.reduce<number>((a, x) => a + (x ?? 0), 0));
   row.debt = sum(num(bs.BorrowingsCurrent), num(bs.BorrowingsNoncurrent));
   row.cash = sum(num(bs.CashAndCashEquivalents), num(bs.BankBalanceOtherThanCashAndCashEquivalents));
+  row.statements = parseStatementsXbrl(facts, end);
   return row;
+}
+/**
+ * 2026-12-14: balance sheet (context OneI) and year-to-date cash flow (the duration context
+ * ending at the quarter's end that starts earliest: FourD in Integrated Filings) for the
+ * forensic checks and fundamental scans. Null when the filing has neither (Q1/Q3 usually).
+ */
+export function parseStatementsXbrl(facts: Record<string, Record<string, string>>, periodEnd: string): Statements | null {
+  const bs = facts.OneI ?? {};
+  const ytdCtx = Object.values(facts)
+    .filter(c => c.DateOfEndOfReportingPeriod === periodEnd && c.DateOfStartOfReportingPeriod)
+    .sort((a, b) => a.DateOfStartOfReportingPeriod.localeCompare(b.DateOfStartOfReportingPeriod))[0] ?? {};
+  const sum = (...xs: Array<number | null>) => (xs.every(x => x == null) ? null : xs.reduce<number>((a, x) => a + (x ?? 0), 0));
+  const s: Statements = {
+    ytdStart:    ytdCtx.DateOfStartOfReportingPeriod ?? null,
+    ytdEnd:      ytdCtx.DateOfEndOfReportingPeriod ?? null,
+    ytdRevenue:  num(ytdCtx.RevenueFromOperations) ?? num(ytdCtx.InterestEarned) ?? num(ytdCtx.Income),
+    ytdPat:      num(ytdCtx.ProfitLossForPeriod) ?? num(ytdCtx.ProfitLossForThePeriod),
+    cfo:         num(ytdCtx.CashFlowsFromUsedInOperatingActivities),
+    capex:       num(ytdCtx.PurchaseOfPropertyPlantAndEquipmentClassifiedAsInvestingActivities),
+    receivables: sum(num(bs.TradeReceivablesCurrent), num(bs.TradeReceivablesNoncurrent)),
+    inventory:   num(bs.Inventories),
+    cwip:        num(bs.CapitalWorkInProgress),
+    fixedAssets: num(bs.PropertyPlantAndEquipment),
+    goodwill:    num(bs.Goodwill),
+    equity:      num(bs.Equity) ?? num(bs.EquityAttributableToOwnersOfParent),
+    totalAssets: num(bs.Assets),
+  };
+  const hasBalanceSheet = s.equity != null || s.totalAssets != null;
+  return hasBalanceSheet || s.cfo != null ? s : null;
 }
 
 // ── Comparisons ───────────────────────────────────────────────────────────────
@@ -104,7 +135,8 @@ const pct = (cur: number | null, prev: number | null) =>
   cur == null || prev == null || prev === 0 ? null : ((cur - prev) / Math.abs(prev)) * 100;
 const margin = (x: number | null, rev: number | null) => (x == null || !rev ? null : (x / rev) * 100);
 
-function prevQuarterEnd(periodEnd: string, quartersBack: number): string {
+/** The quarter end `quartersBack` quarters before `periodEnd` (2026-09-30, 4 → 2025-09-30). */
+export function prevQuarterEnd(periodEnd: string, quartersBack: number): string {
   const d = new Date(`${periodEnd}T00:00:00Z`);
   const firstOfNext = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1 - 3 * quartersBack, 1));
   firstOfNext.setUTCDate(0); // last day of the previous month

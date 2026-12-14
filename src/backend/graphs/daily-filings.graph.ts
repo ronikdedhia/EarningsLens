@@ -8,6 +8,7 @@ import { buildDigest } from '../services/filings-digest';
 import { chatModel, withLlmSlot } from '../services/llm';
 import { FilingImportanceSchema, FilingInsightsSchema, FILING_CATEGORIES } from '../schemas';
 import { updateScrapeStage } from '../routes/daily-filings.route';
+import { tagFromTitle } from '../utils/filing-tags';
 
 // ── Models ────────────────────────────────────────────────────────────────────
 
@@ -95,7 +96,7 @@ Score 1–5 where:
 
 Score based on likely investor relevance, not just how generic the exchange title sounds — many genuinely material filings (e.g. a large new contract) get filed under bland regulatory titles.
 
-Also classify into: earnings | board | investor_meet | press_release | management_change | acquisition | regulatory | other`
+Also classify into: earnings | board | investor_meet | press_release | management_change | acquisition | regulatory | fund_raising (QIP, preferential issue, rights issue, debentures, warrants) | merger_demerger | credit_rating | order_win (new contract or order) | auditor (auditor appointment, change or resignation) | dividend_buyback | other`
         ),
         new HumanMessage(
           `Company: ${filing.ticker}\nExchange category: ${filing.bseCategory}\nTitle: ${filing.title}\n\nClassify this filing.`
@@ -105,7 +106,8 @@ Also classify into: earnings | board | investor_meet | press_release | managemen
         ...filing,
         isImportant: result.score >= IMPORTANCE_THRESHOLD,
         importance:  result.score,
-        filingCat:   result.filingCategory as typeof FILING_CATEGORIES[number],
+        // 2026-12-14: a clear exchange subject (credit rating, order win, …) beats the model's guess
+        filingCat:   tagFromTitle(filing.title, filing.bseCategory) ?? result.filingCategory as typeof FILING_CATEGORIES[number],
         reason:      result.reason,
       });
     } catch (err) {

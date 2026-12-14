@@ -299,6 +299,38 @@ const CREATE_TABLES = [
     source_url     TEXT NOT NULL UNIQUE,
     created_at     TEXT NOT NULL DEFAULT (datetime('now'))
   )`,
+
+  // 2026-12-14: accounting checks on the filed statements (forensic.service.ts); one row per
+  // company and check, replaced on each run, so the table is always the current state.
+  `CREATE TABLE IF NOT EXISTS forensic_flags (
+    ticker      TEXT NOT NULL,
+    check_id    TEXT NOT NULL,
+    severity    TEXT NOT NULL CHECK (severity IN ('Low','Medium','High')),
+    detail      TEXT NOT NULL DEFAULT '',
+    period_end  TEXT NOT NULL DEFAULT '',
+    first_seen  TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at  TEXT NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY (ticker, check_id)
+  )`,
+
+  // 2026-12-14: which companies each fundamental / holdings scan matches now (scans.service.ts)
+  `CREATE TABLE IF NOT EXISTS scan_members (
+    scan        TEXT NOT NULL,
+    ticker      TEXT NOT NULL,
+    detail      TEXT NOT NULL DEFAULT '',
+    since       TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at  TEXT NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY (scan, ticker)
+  )`,
+
+  // 2026-12-14: LLM business overview and growth catalysts, one per company (overview.service.ts)
+  `CREATE TABLE IF NOT EXISTS company_overviews (
+    ticker       TEXT PRIMARY KEY,
+    quarter      TEXT NOT NULL,             -- latest transcript quarter it was built from
+    content      TEXT NOT NULL,             -- CompanyOverview JSON
+    sources      TEXT NOT NULL DEFAULT '[]',
+    generated_at TEXT NOT NULL DEFAULT (datetime('now'))
+  )`,
 ];
 
 // ── Migrations: add columns to existing tables ───────────────────────────────
@@ -318,6 +350,8 @@ const ADD_COLUMNS = [
   `ALTER TABLE quarterly_financials ADD COLUMN shares REAL`,
   `ALTER TABLE quarterly_financials ADD COLUMN debt   REAL`,
   `ALTER TABLE quarterly_financials ADD COLUMN cash   REAL`,
+  // 2026-12-14: rest of the balance sheet + year-to-date cash flow, JSON (forensic checks, scans)
+  `ALTER TABLE quarterly_financials ADD COLUMN statements TEXT`,
 ];
 
 // price_reactions was first created with CHECK (event_type IN ('filing','red_flag','signal')).

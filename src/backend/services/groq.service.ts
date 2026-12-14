@@ -10,7 +10,10 @@ import {
   SectorAnalysisSchema,
   TranscriptDiffSchema,
   TranscriptDigestSchema,
+  OverviewNotesSchema,
+  CompanyOverviewSchema,
 } from '../schemas';
+import type { z } from 'zod';
 import { chatModel, withLlmSlot, DailyLimitError } from './llm';
 import { mergeRedFlags, dedupePromises } from '../utils/transcript';
 
@@ -420,4 +423,58 @@ Identify:
     console.error('[diff] semantic diff failed:', String(err).slice(0, 200));
     return { droppedTopics: [], newTopics: [], phraseChanges: [], toneShift: '', summary: '' };
   }
+}
+
+// ── Company overview (2026-12-14) ─────────────────────────────────────────────
+
+export type OverviewNotes = z.infer<typeof OverviewNotesSchema>;
+export type CompanyOverview = z.infer<typeof CompanyOverviewSchema>;
+
+/** Map step over the latest call: facts about the business, catalysts with quotes, risks. */
+export async function extractOverviewNotes(ticker: string, quarter: string, windows: string[]): Promise<OverviewNotes> {
+  const systemPrompt = `You are an equity research analyst reading part of the ${quarter} earnings call of ${ticker}, an Indian listed company.
+Extract ONLY what this text states. Do not use outside knowledge. Do not invent numbers.
+- business: short facts about what the company sells, its segments, customers, geographies, capacity, and how it makes money
+- catalysts: specific drivers of future growth management describes (new capacity, launches, approvals, order book, new markets, pricing, margin levers, acquisitions), each with a title, a one-sentence detail with any number or date given, and a verbatim evidence quote under 160 characters
+- risks: specific headwinds or uncertainties management or analysts raise
+Return empty arrays when the text has none.`;
+  const structured = model(0.1, 1500).withStructuredOutput(OverviewNotesSchema);
+  const parts = await mapWindows('overview', windows, async (text, i) => {
+    const r = await withLlmSlot(() => structured.invoke([
+      new SystemMessage(systemPrompt),
+      new HumanMessage(`Transcript part ${i + 1} of ${windows.length}:\n\n${text}`),
+    ]));
+    return [r];
+  });
+  return {
+    business:  parts.flatMap(p => p.business).map(s => s.slice(0, 300)),
+    catalysts: parts.flatMap(p => p.catalysts).map(c => ({ title: c.title.slice(0, 100), detail: c.detail.slice(0, 300), evidence: c.evidence.slice(0, 160) })),
+    risks:     parts.flatMap(p => p.risks).map(s => s.slice(0, 250)),
+  };
+}
+
+/** Reduce step: one overview from the notes, the filed numbers and recent filings. */
+export async function synthesizeOverview(ticker: string, name: string, quarter: string, context: string): Promise<CompanyOverview> {
+  const systemPrompt = `You write the company page for ${name} (${ticker}) after its ${quarter} results, for an investor who wants to understand the business in two minutes.
+Use ONLY the material given: notes from the earnings call, the reported numbers, recent exchange filings, and the previous version of this page if there is one. Never add outside facts or numbers.
+- business: 3-5 plain sentences on what the company does and how it makes money
+- segments: up to 6 business segments or product lines, each with one line on its size or role if stated
+- revenueDrivers: up to 5 things that move revenue (volume, price, capacity, orders, mix)
+- catalysts: up to 6 growth catalysts, most important first, merging duplicates. Keep the best verbatim quote as evidence. status: "new" if not on the previous page, "continuing" if it was, "changed" if its timing or size changed. Add a previous catalyst management no longer mentions with status "dropped".
+- risks: up to 5 specific risks
+- changedSinceLast: 1-2 sentences on what changed versus the previous page, or "First version." if there is none`;
+  const structured = model(0.1, 2500).withStructuredOutput(CompanyOverviewSchema);
+  const r = await withLlmSlot(() => structured.invoke([
+    new SystemMessage(systemPrompt),
+    new HumanMessage(context.slice(0, 24000)),
+  ]));
+  const status = (s: string) => (['new', 'continuing', 'changed', 'dropped'].includes(s.trim().toLowerCase()) ? s.trim().toLowerCase() : 'continuing');
+  return {
+    business:         r.business.slice(0, 1500),
+    segments:         r.segments.slice(0, 6).map(s => ({ name: s.name.slice(0, 80), detail: s.detail.slice(0, 250) })),
+    revenueDrivers:   r.revenueDrivers.slice(0, 5).map(s => s.slice(0, 200)),
+    catalysts:        r.catalysts.slice(0, 7).map(c => ({ title: c.title.slice(0, 100), detail: c.detail.slice(0, 300), evidence: c.evidence.slice(0, 200), status: status(c.status) })),
+    risks:            r.risks.slice(0, 5).map(s => s.slice(0, 250)),
+    changedSinceLast: r.changedSinceLast.slice(0, 400),
+  };
 }

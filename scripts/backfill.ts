@@ -10,6 +10,11 @@
  * meetings     board meetings for the next 45 days
  * transcripts  exact filing time for already-ingested transcripts (red-flag reactions need it)
  * reactions    1/5/20-day price moves for everything above
+ * tags         announcement tags (order win, fund raising, …) on filings already stored
+ * checks       first forensic-check and scan run, stored without Telegram (after legacy + shareholding)
+ *
+ * For the forensic checks and scans (2026-12-14), once:
+ *   npx tsx scripts/backfill.ts legacy shareholding tags checks
  */
 import * as dotenv from 'dotenv';
 import * as path from 'path';
@@ -109,6 +114,26 @@ async function main() {
     const r = await syncPriceReactions();
     console.log(`  ${r.updated} events measured`);
     r.failures.forEach(x => console.log(`  ! ${x}`));
+  }
+  // 2026-12-14: announcement tags on filings saved before the tag existed
+  if (want('tags')) {
+    console.log('Announcement tags on stored filings…');
+    const { retagDailyFilings } = await import('../src/backend/services/turso.service');
+    const { tagFromTitle } = await import('../src/backend/utils/filing-tags');
+    console.log(`  ${await retagDailyFilings(tagFromTitle)} filings re-tagged`);
+  }
+  // 2026-12-14: first forensic + scan run. Records the current state without Telegram, so the
+  // 16:00 job only reports changes from here on. Run after `legacy` and `shareholding`.
+  if (want('checks')) {
+    console.log('Forensic checks and scans…');
+    const { runForensic } = await import('../src/backend/services/forensic.service');
+    const { runScans } = await import('../src/backend/services/scans.service');
+    const f = await runForensic();
+    console.log(`  forensic: ${f.flagged} companies with flags`);
+    f.failures.forEach(x => console.log(`  ! ${x}`));
+    const s = await runScans();
+    console.log(`  scans: ${s.matches} matches`);
+    s.failures.forEach(x => console.log(`  ! ${x}`));
   }
 }
 

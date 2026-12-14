@@ -5,6 +5,7 @@
  *   npx tsx scripts/run-job.ts daily     # 16:00 IST: filings, signals, results, FDA, orders, shareholding, prices
  *   npx tsx scripts/run-job.ts evening   # 19:00 IST: results-day briefs
  *   npx tsx scripts/run-job.ts refresh   # Fri 12:00 IST: new transcripts for every company
+ *   npx tsx scripts/run-job.ts backfill-checks   # once: history for forensic checks and scans
  */
 import * as dotenv from 'dotenv';
 import * as path from 'path';
@@ -26,8 +27,18 @@ async function main() {
     const { runRefreshAll } = await import('../src/backend/routes/companies.route');
     const { waitForBackgroundAnalysis } = await import('../src/backend/graphs/ingest.graph');
     await recordJob('refresh', async () => { await runRefreshAll(); await waitForBackgroundAnalysis(); return 'done'; }, r => r);
+  } else if (job === 'backfill-checks') {
+    // 2026-12-14: one-off history for the forensic checks and scans, from GitHub Actions
+    // (NSE answers its runners): `gh workflow run jobs -f job=backfill-checks`
+    const { execFileSync } = await import('node:child_process');
+    await recordJob('backfill-checks', async () => {
+      // New tables and the statements column first (idempotent)
+      execFileSync('npx', ['tsx', 'scripts/init-db.ts'], { stdio: 'inherit' });
+      execFileSync('npx', ['tsx', 'scripts/backfill.ts', 'legacy', 'shareholding', 'tags', 'checks'], { stdio: 'inherit' });
+      return 'done';
+    }, r => r);
   } else {
-    console.error('usage: run-job.ts daily|evening|refresh');
+    console.error('usage: run-job.ts daily|evening|refresh|backfill-checks');
     process.exit(2);
   }
 }

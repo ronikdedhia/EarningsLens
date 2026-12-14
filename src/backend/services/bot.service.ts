@@ -1,4 +1,7 @@
 import { createHmac, timingSafeEqual } from 'crypto';
+import { forensicChecks, forensicInputFor, formatForensicMessage, FORENSIC_CHECKS } from './forensic.service';
+import { listScanMembers, formatScansMessage } from './scans.service';
+import { getOverview, formatOverviewMessage } from './overview.service';
 import { escapeHtml, sendTo, telegramApi } from './telegram.service';
 import { listCompanies, type Company } from './turso.service';
 import { listSignals, listBoardMeetings, listFinancials } from './market-store.service';
@@ -71,6 +74,9 @@ export const HELP = [
   '/results TICKER — latest quarter with QoQ/YoY',
   '/val TICKER — P/E, EV/EBITDA vs 2-year range',
   '/holdings TICKER — promoter/FII/DII/MF changes',
+  '/forensic TICKER — accounting checks on the filed numbers',
+  '/scans [TICKER] — fundamental and holdings scans',
+  '/overview TICKER — business and growth catalysts',
   '/orders TICKER — order wins, last 12 months',
   '/fda [TICKER] — US FDA events, last 90 days',
   '/signals [TICKER] — insider trades and deals, last 14 days',
@@ -83,6 +89,7 @@ export const HELP = [
 export const COMMANDS = [
   ['brief', 'Results-day brief for a company'], ['results', 'Latest quarter with QoQ/YoY'],
   ['val', 'Valuation vs 2-year range'], ['holdings', 'Shareholding changes'], ['orders', 'Order wins'],
+  ['forensic', 'Accounting checks'], ['scans', 'Fundamental and holdings scans'], ['overview', 'Business and growth catalysts'],
   ['fda', 'US FDA events'], ['signals', 'Insider trades and deals'], ['ask', 'Ask the transcripts'],
   ['watchlist', 'Tracked companies'], ['help', 'All commands'],
 ].map(([command, description]) => ({ command, description }));
@@ -142,6 +149,23 @@ export async function handleCommand(cmd: Command): Promise<string> {
       return formatHoldingsMessage(t, cur, compareHoldings(rows[rows.length - 2] ?? null, cur));
     }
 
+    // 2026-12-14
+    case 'forensic': {
+      const t = await needTicker(cmd.args, companies, 'Usage: /forensic MOREPENLAB');
+      const sector = companies.find(c => c.ticker === t)?.sector ?? '';
+      const { flags, notChecked } = forensicChecks(await forensicInputFor(t, sector));
+      const msg = formatForensicMessage(t, flags);
+      return notChecked.length ? `${msg}\n  <i>Not enough data yet for ${notChecked.length} of ${Object.keys(FORENSIC_CHECKS).length} checks.</i>` : msg;
+    }
+    case 'scans': {
+      const { ticker } = splitTickerArg(cmd.args, companies);
+      return formatScansMessage(await listScanMembers({ ticker: ticker ?? undefined }), ticker ?? undefined);
+    }
+    case 'overview': {
+      const t = await needTicker(cmd.args, companies, 'Usage: /overview SUNPHARMA');
+      const o = await getOverview(t);
+      return o ? formatOverviewMessage(o) : `No overview for ${escapeHtml(t)} yet. It is built by the 16:00 job after a transcript is ingested.`;
+    }
     case 'orders': {
       const t = await needTicker(cmd.args, companies, 'Usage: /orders IONEXCHANG');
       const [orders, s] = await Promise.all([listOrders(t, addDays(today, -365)), orderSummary(t)]);

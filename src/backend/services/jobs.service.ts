@@ -12,6 +12,9 @@ import { runAnalysisCatchUp } from './analysis-catchup.service';
 import { ensurePrices } from './reactions.service';
 import { NIFTY, istDate, addDays, describeFetchError } from './nse.service';
 import { listCompanies } from './turso.service';
+import { runForensic } from './forensic.service';
+import { runScans } from './scans.service';
+import { refreshOverviews } from './overview.service';
 
 async function send(html: string | null) {
   if (!html) return;
@@ -32,6 +35,8 @@ export interface DailyJobsResult {
   fda?:          number;
   orders?:       number;
   shareholding?: number;
+  forensic?:     number;   // companies with at least one forensic flag
+  scans?:        number;   // scan matches across companies
 }
 
 let dailyInFlight: Promise<DailyJobsResult> | null = null;
@@ -128,6 +133,38 @@ export function runDailyJobs(targetDate?: string): Promise<DailyJobsResult> {
       await send(failureNote('Price data', r.failures));
     } catch (err) {
       console.error('[jobs] reactions failed:', err);
+    }
+
+    // 2026-12-14: forensic checks and scans read what the steps above stored (results,
+    // shareholding, pledges, filings, prices), so they run after them.
+    updateScrapeStage('forensic', 'accounting checks on the filed numbers');
+    try {
+      const fz = await runForensic();
+      result.forensic = fz.flagged;
+      for (const m of fz.messages) await send(m);
+      await send(failureNote('Forensic checks', fz.failures));
+    } catch (err) {
+      console.error('[jobs] forensic failed:', err);
+    }
+
+    updateScrapeStage('scans', 'fundamental and holdings scans');
+    try {
+      const sc = await runScans();
+      result.scans = sc.matches;
+      await send(sc.message);
+      await send(failureNote('Scans', sc.failures));
+    } catch (err) {
+      console.error('[jobs] scans failed:', err);
+    }
+
+    // LLM, last: the Groq daily cap is shared with the analysis catch-up above
+    updateScrapeStage('overviews', 'company pages after new earnings calls');
+    try {
+      const o = await refreshOverviews(Number(process.env.OVERVIEW_PER_DAY) || 2);
+      for (const m of o.messages) await send(m);
+      if (o.done.length) console.log('[jobs] overviews:', o.done.join(', '), `(${o.remaining} left)`);
+    } catch (err) {
+      console.error('[jobs] overviews failed:', err);
     }
 
     return result;

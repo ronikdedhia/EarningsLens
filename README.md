@@ -159,7 +159,8 @@ POST /api/ingest
 ### Daily Filings `/daily-feed` ✦ NEW
 - Scrapes NSE corporate announcements for every tracked company on a rolling 24h window, with the BSE API as a fallback (the BSE API has answered every request with an Akamai 403 since at least Nov 2026; BSE PDFs on www.bseindia.com still download)
 - If a company can't be fetched from either exchange, the Telegram digest names it and the error (e.g. `NSE HTTP 403; BSE HTTP 403`) instead of reporting zero filings
-- Groq (`GROQ_FAST_MODEL`, default `openai/gpt-oss-20b`) scores each filing's investor relevance 1–5 and tags a category (earnings / board / investor_meet / press_release / management_change / acquisition / regulatory / other)
+- Groq (`GROQ_FAST_MODEL`, default `openai/gpt-oss-20b`) scores each filing's investor relevance 1–5 and tags a category (earnings / board / investor_meet / press_release / management_change / acquisition / regulatory / fund_raising / merger_demerger / credit_rating / order_win / auditor / dividend_buyback / other)
+- Announcement tags (2026-12-14): credit ratings, order wins, mergers/demergers, fund raising (not ESOP allotments), auditor changes and dividends/buybacks are tagged by rule from the exchange subject and title (`src/backend/utils/filing-tags.ts`), which overrides the model. Each has a tab on the Daily Feed (empty tabs are hidden), and the Telegram digest shows the tag before the title, e.g. `[Order win]`
 - Filings scoring at or above a configurable importance threshold get their PDF fetched and summarized by a second Groq pass — 1–2 sentence summary, key points, sentiment, and "what to watch next"
 - Lower-scoring filings are still recorded, just without the PDF fetch — kept lightweight for routine/administrative disclosures
 - Telegram digest grouped by ticker, chunked to stay under message limits, deduped against previously-seen filings by PDF URL
@@ -181,10 +182,24 @@ All from NSE's public JSON endpoints, no LLM involved:
 
 API: `GET /api/market/reactions/summary`, `/reactions`, `/financials?ticker=`, `/signals?ticker=&days=`, `/calendar`, `/valuation?ticker=`, `/shareholding?ticker=`, `/fda?ticker=&days=`, `/orders?ticker=`.
 
+### Company `/company` ✦ NEW
+One page per company (2026-12-14):
+- **Business overview and growth catalysts** — written by the main Groq model from the latest earnings call (prepared remarks first, up to `OVERVIEW_MAX_WINDOWS` parts), the filed results, the computed fundamentals and the last 120 days of important filings. The previous page is fed back in, so each catalyst is marked new, continuing, changed or dropped. Rebuilt by the 16:00 job after a new call is ingested (`OVERVIEW_PER_DAY`, default 2), with a Telegram note listing the catalysts; **Rebuild** on the page does it now. Quotes are kept so figures can be checked.
+- **Forensic checks** — fixed accounting rules on what the company files, next to the transcript-based red flags: operating cash flow vs profit, receivable and inventory days vs a year earlier, other income as a share of profit, recurring "exceptional" items, cash and borrowings held together, a debt jump, share-count dilution, goodwill vs equity, promoter pledge, promoter stake falling, auditor resignation. Balance sheet and cash flow come from the Q2/Q4 results XBRL (`quarterly_financials.statements`). Working-capital and cash/debt checks are skipped for lenders and insurers. Not covered: contingent liabilities and related-party transactions (annual report notes only). New or worse Medium/High flags go to Telegram.
+- **Fundamentals** — quarter and TTM growth, TTM EBITDA margin change, ROCE (TTM EBIT ÷ equity + debt), debt/equity and its change, CWIP ÷ fixed assets, and price vs its 50/200-day averages and 52-week high. Never mixes standalone and consolidated figures.
+- **Scans** the company is in.
+
+### Scans `/scans` ✦ NEW
+Fixed rules over the tracked companies, re-run by the 16:00 job (2026-12-14). Each rule is shown on the page.
+- **Fundamental**: High growth (quarter revenue +15%, PAT +20% YoY) · Growth leader (that, plus ROCE 15%+, debt/equity < 1, price > 50-day > 200-day average, within 15% of the 52-week high) · Margin expansion (TTM EBITDA margin +100 bp) · Cutting debt (−15% in a year, profit growing) · Heavy capex (CWIP 15%+ of fixed assets, revenue +15%) · High ROCE, low debt (ROCE 20%+, D/E ≤ 0.5)
+- **Holdings**: promoter buying/selling (±0.5 pp in a quarter) · FII buying/selling (±1 pp) · mutual funds buying (+0.5 pp or a new fund at 1%+) · retail rush (shareholders +15%) · high promoter pledge (10%+ of the promoter holding)
+- **Forensic flags** tab: every stored flag across companies.
+- Telegram gets one message when a company enters or leaves a fundamental scan. Holdings changes already have their own per-company message, so holdings scans aren't sent again. A scan with missing data counts as "not enough data", never as a match.
+
 ### Telegram bot ✦ NEW
 Two-way bot on the same token as the alerts (webhook at `/api/telegram/webhook`, verified by Telegram's secret-token header; only `TELEGRAM_CHAT_ID` and `TELEGRAM_ALLOWED_CHAT_IDS` get answers):
 
-`/brief` · `/results` · `/val` · `/holdings` · `/orders` · `/fda` · `/signals` · `/ask [TICKER] question` · `/watchlist` · `/help`
+`/brief` · `/results` · `/val` · `/holdings` · `/forensic` · `/scans [TICKER]` · `/overview` · `/orders` · `/fda` · `/signals` · `/ask [TICKER] question` · `/watchlist` · `/help`
 
 Tickers can be partial (`/val sun`, `/brief morepen`). The webhook and command menu are registered when the Render server starts.
 
@@ -241,7 +256,10 @@ Also: `query_log` collection — every RAG query as a vector for semantic dedup.
 **`daily_filings`** — scraped NSE/BSE announcements: title, category, importance score, AI insights, filing time, dedup'd by PDF URL  
 **`price_history`** — daily close and NSE-adjusted previous close per ticker (and `NIFTY 50`)  
 **`price_reactions`** — 1/5/20-session stock and NIFTY returns after each filing, red flag, signal and FDA event  
-**`quarterly_financials`** — revenue, EBITDA, PAT, EPS, shares, debt, cash per quarter and basis, from results XBRL  
+**`quarterly_financials`** — revenue, EBITDA, PAT, EPS, shares, debt, cash per quarter and basis, from results XBRL; `statements` (JSON) holds the rest of the balance sheet and the year-to-date cash flow from Q2/Q4 filings  
+**`forensic_flags`** — current forensic flag per company and check, with first-seen date  
+**`scan_members`** — companies in each fundamental/holdings scan at the last run, with since date  
+**`company_overviews`** — LLM business overview and growth catalysts per company, with the call quarter it came from  
 **`board_meetings`** — NSE board meetings; `brief_sent_at` marks the results-day brief  
 **`market_signals`** — insider trades, SAST, pledge snapshots, bulk/block deals  
 **`fda_events`** — US FDA events per pharma ticker (openFDA + NSE disclosures)  
@@ -277,7 +295,8 @@ NSE blocks Render's servers (HTTP 403 since 2026-11-18), so the NSE jobs run on 
 
 | Time (IST) | Job | What it does |
 |------------|-----|--------------|
-| Daily 16:00 | `daily` | Filings, signals, results, FDA, orders, shareholding, prices, analysis catch-up, price reactions |
+| Daily 16:00 | `daily` | Filings, signals, results, FDA, orders, shareholding, prices, analysis catch-up, price reactions, forensic checks, scans, company overviews |
+| Once | `backfill-checks` | `db:init`, then re-reads every results XBRL (balance sheet + cash flow), 8 quarters of shareholding, announcement tags on stored filings, and a silent first forensic/scan run. `gh workflow run jobs.yml -f job=backfill-checks` |
 | Daily 19:00 | `evening` | Results-day briefs for board meetings tomorrow |
 | Friday 12:00 | `refresh` | New transcripts for the last 2 quarters of every company |
 
@@ -359,6 +378,8 @@ npm run dev
 | `GROQ_MAX_WAIT_SECONDS` | `90` | Longest rate-limit wait; a longer one is treated as the daily cap |
 | `ANALYSIS_WINDOW_CHARS` | `10000` | Window size when red flags, promises and diff read a whole transcript |
 | `ANALYSIS_CATCHUP_PER_DAY` | `3` | Quarters the daily job analyses when promises/red flags are missing |
+| `OVERVIEW_PER_DAY` | `2` | Company overviews the daily job rebuilds after new calls (about 5 Groq calls each) |
+| `OVERVIEW_MAX_WINDOWS` | `4` | Transcript parts an overview reads (prepared remarks first) |
 | `VOYAGE_API_KEY` | — | Voyage AI key — enables `voyage-finance-2` embeddings (1024-dim). Requires Qdrant collection delete + full re-ingest when switching from HuggingFace. |
 | `COHERE_API_KEY` | — | Cohere key — enables reranking in RAG. Silently skipped if absent. |
 | `LLAMA_CLOUD_API_KEY` | — | LlamaParse key — better PDF extraction. Falls back to `pdf-parse`. |
@@ -494,6 +515,10 @@ npm run typecheck        # Typecheck backend and frontend
 | GET | `/api/market/signals?ticker=&days=` | Insider trades, SAST, pledges, deals |
 | GET | `/api/market/calendar` | Results board meetings, next 45 days |
 | POST | `/api/market/briefs/run` | Send results-day briefs (QStash-verified) |
+| GET | `/api/company/profile?ticker=` | Overview, forensic checks, fundamentals and scans for one company |
+| GET | `/api/company/scans` | Every scan, its rule and its members |
+| GET | `/api/company/forensic` | Stored forensic flags across companies |
+| POST | `/api/company/overview/refresh` | Rebuild one company's overview now (Groq) |
 | POST | `/api/telegram/webhook` | Telegram bot updates (secret-token header) |
 | GET | `/health` | Backend health check |
 | GET | `/version` | Running commit, models, bot status, last job runs |

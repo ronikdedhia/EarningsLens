@@ -30,6 +30,7 @@ import { dailyFilingsRouter } from './routes/daily-filings.route';
 import { runRefreshAll } from './routes/companies.route';
 import { requireAuth } from './middleware/auth';
 import { marketRouter } from './routes/market.route';
+import { companyRouter } from './routes/company.route';
 import { registerBriefsSchedule } from './routes/keepalive.route';
 import { runDailyJobs, runEveningJobs } from './services/jobs.service';
 import { modelId } from './services/llm';
@@ -69,6 +70,7 @@ app.use('/api/sector',      sectorRouter);
 app.use('/api/keepalive',      keepaliveRouter);
 app.use('/api/daily-filings', dailyFilingsRouter);
 app.use('/api/market',        marketRouter);
+app.use('/api/company',       companyRouter);
 app.use('/api/telegram',      telegramRouter);
 
 app.get('/health', (_, res) => res.json({ status: 'ok' }));

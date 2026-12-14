@@ -190,9 +190,35 @@ export interface FinancialRow {
   shares?:      number | null;   // paid-up capital / face value
   debt?:        number | null;   // current + non-current borrowings (balance-sheet quarters only)
   cash?:        number | null;   // cash + other bank balances (balance-sheet quarters only)
+  statements?:  Statements | null;
   filedAt:      string;
   seqId:        number;
   sourceUrl:    string;
+}
+/**
+ * 2026-12-14: the rest of the balance sheet and the cash flow from the same results XBRL
+ * (forensic checks and fundamental scans). Balance-sheet items are at period end and exist
+ * only in half-year and annual filings (Q2, Q4); the cash flow covers the year to date
+ * (Apr–Sep in Q2, Apr–Mar in Q4). Full rupees.
+ */
+export interface Statements {
+  ytdStart:    string | null;   // cash-flow / year-to-date period
+  ytdEnd:      string | null;
+  ytdRevenue:  number | null;
+  ytdPat:      number | null;
+  cfo:         number | null;   // net cash from operating activities, year to date
+  capex:       number | null;   // purchase of property, plant and equipment, year to date
+  receivables: number | null;   // trade receivables, current + non-current
+  inventory:   number | null;
+  cwip:        number | null;   // capital work in progress
+  fixedAssets: number | null;   // property, plant and equipment
+  goodwill:    number | null;
+  equity:      number | null;   // total equity
+  totalAssets: number | null;
+}
+function parseStatements(v: unknown): Statements | null {
+  if (v == null || v === '') return null;
+  try { return JSON.parse(String(v)) as Statements; } catch { return null; }
 }
 
 /** XBRL URLs already stored. Keyed by URL: the old and new NSE endpoints number filings differently. */
@@ -206,20 +232,21 @@ export async function upsertFinancials(f: FinancialRow): Promise<boolean> {
   const res = await db().execute({
     sql: `INSERT INTO quarterly_financials
             (ticker, quarter, period_end, basis, revenue, other_income, finance_costs, depreciation,
-             exceptional, pbt, pat, eps, ebitda, shares, debt, cash, filed_at, seq_id, source_url)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             exceptional, pbt, pat, eps, ebitda, shares, debt, cash, statements, filed_at, seq_id, source_url)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           ON CONFLICT (ticker, period_end, basis) DO UPDATE SET
             revenue = excluded.revenue, other_income = excluded.other_income,
             finance_costs = excluded.finance_costs, depreciation = excluded.depreciation,
             exceptional = excluded.exceptional, pbt = excluded.pbt, pat = excluded.pat,
             eps = excluded.eps, ebitda = excluded.ebitda, shares = excluded.shares,
-            debt = excluded.debt, cash = excluded.cash, filed_at = excluded.filed_at,
-            seq_id = excluded.seq_id, source_url = excluded.source_url
-          WHERE excluded.seq_id > quarterly_financials.seq_id OR quarterly_financials.shares IS NULL`,
+            debt = excluded.debt, cash = excluded.cash, statements = excluded.statements,
+            filed_at = excluded.filed_at, seq_id = excluded.seq_id, source_url = excluded.source_url
+          WHERE excluded.seq_id > quarterly_financials.seq_id OR quarterly_financials.shares IS NULL
+             OR (quarterly_financials.statements IS NULL AND excluded.statements IS NOT NULL)`,
     args: [
       f.ticker, f.quarter, f.periodEnd, f.basis, f.revenue, f.otherIncome, f.financeCosts, f.depreciation,
       f.exceptional, f.pbt, f.pat, f.eps, f.ebitda, f.shares ?? null, f.debt ?? null, f.cash ?? null,
-      f.filedAt, f.seqId, f.sourceUrl,
+      f.statements ? JSON.stringify(f.statements) : null, f.filedAt, f.seqId, f.sourceUrl,
     ],
   });
   return res.rowsAffected > 0;
@@ -228,7 +255,7 @@ export async function upsertFinancials(f: FinancialRow): Promise<boolean> {
 export async function listFinancials(ticker: string): Promise<FinancialRow[]> {
   const { rows } = await db().execute({
     sql: `SELECT ticker, quarter, period_end, basis, revenue, other_income, finance_costs, depreciation,
-                 exceptional, pbt, pat, eps, ebitda, shares, debt, cash, filed_at, seq_id, source_url
+                 exceptional, pbt, pat, eps, ebitda, shares, debt, cash, statements, filed_at, seq_id, source_url
           FROM quarterly_financials WHERE ticker = ? ORDER BY period_end`,
     args: [ticker],
   });
@@ -239,6 +266,7 @@ export async function listFinancials(ticker: string): Promise<FinancialRow[]> {
     revenue: n(r.revenue), otherIncome: n(r.other_income), financeCosts: n(r.finance_costs),
     depreciation: n(r.depreciation), exceptional: n(r.exceptional), pbt: n(r.pbt), pat: n(r.pat),
     eps: n(r.eps), ebitda: n(r.ebitda), shares: n(r.shares), debt: n(r.debt), cash: n(r.cash),
+    statements: parseStatements(r.statements),
     filedAt: String(r.filed_at ?? ''), seqId: Number(r.seq_id),
     sourceUrl: String(r.source_url ?? ''),
   }));

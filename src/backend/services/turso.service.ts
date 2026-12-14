@@ -706,6 +706,21 @@ export async function getDailyFilings(opts: {
   })) as unknown as DailyFilingRow[];
 }
 
+/**
+ * 2026-12-14: re-tags stored filings with `tag` (utils/filing-tags.tagFromTitle). saveDailyFiling
+ * never updates filing_cat, so filings saved before a new tag existed need this once.
+ * Returns the number of rows changed.
+ */
+export async function retagDailyFilings(tag: (title: string, category: string) => string | null): Promise<number> {
+  const { rows } = await db().execute('SELECT id, title, category, filing_cat FROM daily_filings');
+  const stmts = rows.flatMap(r => {
+    const next = tag(String(r.title ?? ''), String(r.category ?? ''));
+    return next && next !== r.filing_cat ? [{ sql: 'UPDATE daily_filings SET filing_cat = ? WHERE id = ?', args: [next, Number(r.id)] }] : [];
+  });
+  for (let i = 0; i < stmts.length; i += 200) await db().batch(stmts.slice(i, i + 200), 'write');
+  return stmts.length;
+}
+
 export async function getLatestFilingDate(): Promise<string | null> {
   const { rows } = await db().execute(
     'SELECT MAX(filing_date) AS d FROM daily_filings'

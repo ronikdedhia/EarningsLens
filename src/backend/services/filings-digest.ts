@@ -1,4 +1,5 @@
 import { escapeHtml } from './telegram.service';
+import { TAG_LABELS } from '../utils/filing-tags';
 
 export interface DigestFailure {
   ticker: string;
@@ -11,6 +12,13 @@ export interface DigestFiling {
   importance:  number;
   isImportant: boolean;
   insights:    { summary?: string } | null;
+  filingCat?:  string;
+}
+
+/** "[Order win] " for the tags worth seeing at a glance; '' for routine categories. */
+export function tagPrefix(cat: string | undefined): string {
+  const label = cat ? TAG_LABELS[cat as keyof typeof TAG_LABELS] : undefined;
+  return label ? `[${label}] ` : '';
 }
 
 export interface DigestInput {
@@ -86,7 +94,7 @@ export function buildDigest(d: DigestInput): string[] {
         const lines = filings.map(f => {
           const emoji = f.importance >= 5 ? '🔴' : f.importance >= 4 ? '🟡' : '🟢';
           const summary = f.insights?.summary ? `\n    <i>${escapeHtml(f.insights.summary.slice(0, 200))}</i>` : '';
-          return `  ${emoji} ${escapeHtml(truncateTitle(f.title))}${summary}`;
+          return `  ${emoji} ${escapeHtml(tagPrefix(f.filingCat) + truncateTitle(f.title))}${summary}`;
         });
         return `<b>${escapeHtml(ticker)}</b> (${filings.length})\n${lines.join('\n')}`;
       });

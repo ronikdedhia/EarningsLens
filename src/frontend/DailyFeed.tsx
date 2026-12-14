@@ -35,6 +35,13 @@ const CATEGORY_TABS = [
   { key: 'management_change',label: 'Management' },
   { key: 'acquisition',      label: 'Acquisition' },
   { key: 'regulatory',       label: 'Regulatory' },
+  // 2026-12-14: announcement tags
+  { key: 'order_win',        label: 'Order Win' },
+  { key: 'fund_raising',     label: 'Fund Raising' },
+  { key: 'merger_demerger',  label: 'Merger/Demerger' },
+  { key: 'credit_rating',    label: 'Credit Rating' },
+  { key: 'auditor',          label: 'Auditor' },
+  { key: 'dividend_buyback', label: 'Dividend/Buyback' },
 ];
 
 const SENTIMENT_COLOR: Record<string, string> = {
@@ -229,6 +236,8 @@ export default function DailyFeed() {
           const count = tab.key === 'all'
             ? filings.length
             : filings.filter(f => f.filingCat === tab.key).length;
+          // 2026-12-14: 14 tabs now; hide the empty ones so the row stays readable
+          if (count === 0 && tab.key !== 'all' && tab.key !== activeTab) return null;
           return (
             <button
               key={tab.key}

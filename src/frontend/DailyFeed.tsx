@@ -9,6 +9,7 @@ interface FilingInsights {
   sentiment:  'positive' | 'negative' | 'neutral';
   actionable: boolean;
   watchFor:   string;
+  unverified?: string[];
 }
 
 interface DailyFiling {
@@ -118,6 +119,11 @@ function FilingCard({ filing }: { filing: DailyFiling }) {
                 ))}
               </ul>
             </div>
+          )}
+          {filing.insights.unverified && filing.insights.unverified.length > 0 && (
+            <p className="text-[11px] text-amber-400">
+              ⚠ Not found in the filing text: {filing.insights.unverified.join(', ')}. Check the PDF before relying on these.
+            </p>
           )}
           {filing.insights.watchFor && (
             <div>

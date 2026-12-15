@@ -8,6 +8,7 @@ import { computeMetrics, type FundamentalMetrics } from './fundamentals.service'
 import { escapeHtml } from './telegram.service';
 import { DailyLimitError } from './llm';
 import { istDate, addDays } from './nse.service';
+import { checkNumbers, allText } from '../utils/number-check';
 
 // 2026-12-14: business overview and growth catalysts per company, rebuilt after each new
 // earnings call (StockScans calls these "Business Overview" and "Growth Catalysts"). Built from
@@ -15,10 +16,13 @@ import { istDate, addDays } from './nse.service';
 // the previous page is passed in so catalysts carry a status (new / continuing / changed /
 // dropped). Groq's daily cap is the constraint: the daily job rebuilds OVERVIEW_PER_DAY (2).
 
+/** The overview plus the figures in it that appear nowhere in its sources (2026-12-15). */
+export type CheckedOverview = CompanyOverview & { numbersChecked?: number; unverified?: string[] };
+
 export interface StoredOverview {
   ticker:      string;
   quarter:     string;
-  overview:    CompanyOverview;
+  overview:    CheckedOverview;
   sources:     string[];
   generatedAt: string;
 }
@@ -104,9 +108,10 @@ export async function buildOverview(ticker: string): Promise<StoredOverview> {
   ]);
   const recent = filings.filter(f => f.filingDate >= addDays(today, -120)).slice(0, 10)
     .map(f => ({ date: f.filingDate, title: f.title.slice(0, 160), summary: (f.insights?.summary ?? '').slice(0, 240) }));
-  const overview = await synthesizeOverview(ticker, company.name, quarter, overviewContext({
+  const context = overviewContext({
     quarter, notes, results, metrics: metricsText(computeMetrics(rows)), filings: recent, previous: previous?.overview ?? null,
-  }));
+  });
+  const overview = withNumberCheck(await synthesizeOverview(ticker, company.name, quarter, context), [context, ...windows].join('\n'));
   const sources = [`${quarter} earnings call (${windows.length} of ${packWindows(chunkBlocks(chunks)).length} parts)`];
   if (results) sources.push(`${quarter} results filing`);
   if (recent.length) sources.push(`${recent.length} filings since ${addDays(today, -120)}`);
@@ -114,6 +119,17 @@ export async function buildOverview(ticker: string): Promise<StoredOverview> {
   await saveOverview(stored);
   return { ...stored, generatedAt: new Date().toISOString() };
 }
+
+/** Marks every figure in the overview that its sources don't contain (catalyst status words excluded). */
+export function withNumberCheck(o: CheckedOverview, sources: string): CheckedOverview {
+  const { numbersChecked: _n, unverified: _u, ...page } = o;   // a previous check's output isn't a claim
+  const claim = allText({ ...page, catalysts: page.catalysts.map(c => ({ title: c.title, detail: c.detail, evidence: c.evidence })) });
+  const r = checkNumbers(claim, sources);
+  return { ...page, numbersChecked: r.checked, unverified: r.unverified };
+}
+
+const unverifiedLine = (u?: string[]) =>
+  (u?.length ? `  ⚠ Not found in the sources: ${u.slice(0, 6).map(escapeHtml).join(', ')}${u.length > 6 ? ` and ${u.length - 6} more` : ''}` : null);
 
 /** Telegram note when a company's page is rebuilt after a new call. */
 export function formatOverviewUpdate(o: Pick<StoredOverview, 'ticker' | 'quarter' | 'overview'>): string {
@@ -124,6 +140,8 @@ export function formatOverviewUpdate(o: Pick<StoredOverview, 'ticker' | 'quarter
   for (const c of live.slice(0, 5)) lines.push(`  · <b>${escapeHtml(c.title)}</b>${tag(c.status)}: ${escapeHtml(c.detail)}`);
   if (dropped.length) lines.push(`  Not mentioned any more: ${dropped.map(c => escapeHtml(c.title)).join(', ')}`);
   if (o.overview.changedSinceLast && !/^first version/i.test(o.overview.changedSinceLast)) lines.push(`  <i>${escapeHtml(o.overview.changedSinceLast)}</i>`);
+  const warn = unverifiedLine(o.overview.unverified);
+  if (warn) lines.push(warn);
   return lines.join('\n');
 }
 
@@ -133,6 +151,8 @@ export function formatOverviewMessage(o: StoredOverview): string {
   const live = o.overview.catalysts.filter(c => c.status !== 'dropped');
   if (live.length) lines.push('', '<b>Growth catalysts</b>', ...live.slice(0, 6).map(c => `  · <b>${escapeHtml(c.title)}</b>: ${escapeHtml(c.detail)}`));
   if (o.overview.risks.length) lines.push('', '<b>Risks</b>', ...o.overview.risks.slice(0, 4).map(r => `  · ${escapeHtml(r)}`));
+  const warn = unverifiedLine(o.overview.unverified);
+  if (warn) lines.push('', warn.trim());
   return lines.join('\n');
 }
 

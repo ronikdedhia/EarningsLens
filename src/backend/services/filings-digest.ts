@@ -11,7 +11,7 @@ export interface DigestFiling {
   title:       string;
   importance:  number;
   isImportant: boolean;
-  insights:    { summary?: string } | null;
+  insights:    { summary?: string; unverified?: string[] } | null;
   filingCat?:  string;
 }
 
@@ -95,7 +95,9 @@ export function buildDigest(d: DigestInput): string[] {
       const sections = [...groupByTicker(important)].map(([ticker, filings]) => {
         const lines = filings.map(f => {
           const emoji = f.importance >= 5 ? '🔴' : f.importance >= 4 ? '🟡' : '🟢';
-          const summary = f.insights?.summary ? `\n    <i>${escapeHtml(f.insights.summary.slice(0, 200))}</i>` : '';
+          const u = f.insights?.unverified ?? [];
+          const warn = u.length ? ` ⚠ not in the filing: ${u.slice(0, 3).map(escapeHtml).join(', ')}` : '';
+          const summary = f.insights?.summary ? `\n    <i>${escapeHtml(f.insights.summary.slice(0, 200))}</i>${warn}` : '';
           return `  ${emoji} ${escapeHtml(tagPrefix(f.filingCat) + truncateTitle(f.title))}${summary}`;
         });
         return `<b>${escapeHtml(ticker)}</b> (${filings.length})\n${lines.join('\n')}`;

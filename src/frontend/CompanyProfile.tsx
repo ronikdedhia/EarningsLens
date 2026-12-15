@@ -14,6 +14,7 @@ interface Catalyst { title: string; detail: string; evidence: string; status: st
 interface Overview {
   business: string; segments: Array<{ name: string; detail: string }>; revenueDrivers: string[];
   catalysts: Catalyst[]; risks: string[]; changedSinceLast: string;
+  numbersChecked?: number; unverified?: string[];
 }
 interface StoredOverview { ticker: string; quarter: string; overview: Overview; sources: string[]; generatedAt: string }
 interface Flag { checkId: string; label: string; severity: 'Low' | 'Medium' | 'High'; detail: string; periodEnd: string; firstSeen: string | null }
@@ -185,6 +186,13 @@ export default function CompanyProfile() {
                     <ul className="list-disc ml-4 space-y-0.5">{o.revenueDrivers.map(d => <li key={d}>{d}</li>)}</ul>
                   </div>
                 )}
+                {o.unverified && o.unverified.length > 0 ? (
+                  <p className="text-[11px] text-amber-400">
+                    ⚠ {o.unverified.length} of {o.numbersChecked ?? o.unverified.length} figures on this page are not in the sources: {o.unverified.join(', ')}. They may be computed or wrong; check before relying on them.
+                  </p>
+                ) : o.numbersChecked ? (
+                  <p className="text-[11px] text-emerald-400">All {o.numbersChecked} figures on this page were found in the sources.</p>
+                ) : null}
                 <p className="text-[11px] text-slate-500">
                   From the {data.overview!.quarter} call · {data.overview!.sources.join(' · ')} · built {data.overview!.generatedAt.slice(0, 10)} · written by an AI model from those sources only; check the quotes before relying on a figure.
                 </p>

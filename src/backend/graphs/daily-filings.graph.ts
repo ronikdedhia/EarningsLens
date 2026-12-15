@@ -9,6 +9,7 @@ import { chatModel, withLlmSlot } from '../services/llm';
 import { FilingImportanceSchema, FilingInsightsSchema, FILING_CATEGORIES } from '../schemas';
 import { updateScrapeStage } from '../routes/daily-filings.route';
 import { tagFromTitle, ruleClassify } from '../utils/filing-tags';
+import { checkNumbers, allText } from '../utils/number-check';
 
 // ── Models ────────────────────────────────────────────────────────────────────
 
@@ -204,12 +205,15 @@ Provide:
           ),
           new HumanMessage(textContent.slice(0, 8000)),
         ]));
+        // The model reads the first 8000 characters, so only those count as the source
+        const check = checkNumbers(allText([result.summary, result.keyPoints, result.watchFor]), textContent.slice(0, 8000));
         insights = {
           summary:    result.summary,
           keyPoints:  result.keyPoints,
           sentiment:  result.sentiment,
           actionable: result.actionable,
           watchFor:   result.watchFor,
+          ...(check.unverified.length ? { unverified: check.unverified } : {}),
         };
         sentiment = result.sentiment;
       } catch (err) {

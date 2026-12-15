@@ -695,6 +695,7 @@ export interface FilingInsights {
   sentiment:  'positive' | 'negative' | 'neutral';
   actionable: boolean;
   watchFor:   string;
+  unverified?: string[];   // figures not found in the filing text (2026-12-15)
 }
 
 export interface DailyFilingRow {

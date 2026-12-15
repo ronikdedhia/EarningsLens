@@ -139,9 +139,39 @@ async function archiveText(path: string): Promise<string> {
   return nseArchiveText(`${NSE_ARCHIVES}${path}`);
 }
 
-/** Every NSE main-board equity (EQ, BE and BZ series; SME stocks aren't in this file). */
+/**
+ * Every NSE main-board equity (EQ, BE and BZ series; SME stocks aren't in this file).
+ * 2026-12-15: EQUITY_L.csv answers 403 to GitHub's runners (Akamai), while the daily price file and
+ * the shareholding list don't; on a 403 the list is rebuilt from those two (symbols that traded in
+ * the last session, names from the last 120 days of shareholding filings).
+ */
 export async function equityList(): Promise<ListedEquity[]> {
-  return parseEquityList(await archiveText('/content/equities/EQUITY_L.csv'));
+  try {
+    return parseEquityList(await archiveText('/content/equities/EQUITY_L.csv'));
+  } catch (err) {
+    if (!(axios.isAxiosError(err) && err.response?.status === 403)) throw err;
+    return equityListFromFeeds();
+  }
+}
+
+export async function equityListFromFeeds(today = new Date().toISOString().slice(0, 10)): Promise<ListedEquity[]> {
+  let bhav: BhavRow[] | null = null;
+  for (let d = today, tries = 0; !bhav && tries < 10; d = addDays(d, -1), tries++) bhav = await fetchBhavcopy(d);
+  const names = new Map<string, string>();
+  for (const f of await marketShareholdingFilings(addDays(today, -120), today)) {
+    const n = String((f as unknown as Record<string, unknown>).name ?? '');
+    if (f.symbol && n && !names.has(f.symbol)) names.set(f.symbol, n);
+  }
+  return equitiesFromFeeds(bhav ?? [], names);
+}
+
+/** Pure: one entry per symbol traded in a main-board series, named when a filing gives the name. */
+export function equitiesFromFeeds(bhav: BhavRow[], names: Map<string, string>): ListedEquity[] {
+  const out = new Map<string, ListedEquity>();
+  for (const r of bhav) {
+    if (!out.has(r.symbol) || r.series === 'EQ') out.set(r.symbol, { symbol: r.symbol, name: names.get(r.symbol) ?? r.symbol, series: r.series, listedOn: '', isin: '' });
+  }
+  return [...out.values()].sort((a, b) => a.symbol.localeCompare(b.symbol));
 }
 
 export interface IndexMember { symbol: string; name: string; industry: string }

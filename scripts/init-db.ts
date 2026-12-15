@@ -384,6 +384,8 @@ const ADD_COLUMNS = [
   `ALTER TABLE companies ADD COLUMN forensic_at TEXT`,
   // transcript quarters whose vectors were removed to stay inside the free Qdrant cluster (8 kept)
   `ALTER TABLE quarter_index ADD COLUMN pruned_at TEXT`,
+  // failed history loads; after 3 the company is marked loaded so it stops blocking the queue
+  `ALTER TABLE companies ADD COLUMN backfill_tries INTEGER NOT NULL DEFAULT 0`,
 ];
 
 // price_reactions was first created with CHECK (event_type IN ('filing','red_flag','signal')).

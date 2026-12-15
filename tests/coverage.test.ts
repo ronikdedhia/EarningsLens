@@ -230,3 +230,10 @@ test('new routes need sign-in; the bot has the coverage commands', () => {
     assert.ok(HELP.includes(`/${c}`), c);
   }
 });
+
+test('equity list fallback: symbols from the price file, names from filings, EQ preferred', async () => {
+  const { equitiesFromFeeds } = await import('../src/backend/services/market-feeds.service');
+  const row = (symbol: string, series: string) => ({ symbol, series, date: '2026-12-11', prevClose: 1, open: 1, high: 1, low: 1, close: 1, volume: 1, turnoverLacs: 1, deliveryPct: null });
+  const out = equitiesFromFeeds([row('ABC', 'BE'), row('ABC', 'EQ'), row('XYZ', 'BZ')], new Map([['ABC', 'Abc Industries Limited']]));
+  assert.deepEqual(out.map(e => [e.symbol, e.name, e.series]), [['ABC', 'Abc Industries Limited', 'EQ'], ['XYZ', 'XYZ', 'BZ']]);
+});

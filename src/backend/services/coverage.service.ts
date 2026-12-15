@@ -51,10 +51,18 @@ export async function runBackfill(budgetMinutes = 45, batch = 10): Promise<{ don
     const f = await syncFinancials({ tickers, includeLegacy: true, notifyOlderThanDays: 0 });
     const s = await syncShareholding({ tickers, quarters: 8, announce: false });
     failures.push(...f.failures, ...s.failures);
-    const failed = new Set([...f.failures, ...s.failures].map(x => x.split(':')[0].trim()));
+    const failed = new Set([...f.failures, ...s.failures].map(x => x.split(':')[0].trim().split(' ')[0]));
     const ok = tickers.filter(t => !failed.has(t));
+    const bad = tickers.filter(t => failed.has(t));
     if (ok.length) {
       await db().execute({ sql: `UPDATE companies SET backfilled_at = datetime('now') WHERE ticker IN (${ok.map(() => '?').join(',')})`, args: ok });
+    }
+    if (bad.length) {
+      // 2026-12-15: a company that keeps failing (no filings on NSE, delisted) stops blocking the queue
+      // after 3 tries: marked loaded with whatever was stored.
+      await db().execute({ sql: `UPDATE companies SET backfill_tries = backfill_tries + 1 WHERE ticker IN (${bad.map(() => '?').join(',')})`, args: bad });
+      await db().execute({ sql: `UPDATE companies SET backfilled_at = datetime('now') WHERE backfill_tries >= 3 AND backfilled_at IS NULL AND ticker IN (${bad.map(() => '?').join(',')})`, args: bad });
+      console.log(`[backfill] failed: ${[...f.failures, ...s.failures].slice(0, 10).join(' | ')}`);
     }
     done += ok.length;
     console.log(`[backfill] ${i + tickers.length}/${queue.length} (${ok.length} ok)`);

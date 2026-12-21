@@ -35,9 +35,8 @@ interface Meeting { ticker: string; meetingDate: string; purpose: string; briefS
 
 const LABELS: Record<string, string> = {
   filing: 'Filing importance', red_flag: 'Red flag severity', signal: 'Signal', fda: 'US FDA',
-  tone: 'Call tone vs last call', promises: 'Earlier promises',
+  tone: 'Call tone vs last call', promises: 'Earlier promises', rating: 'Credit rating',
 };
-const LABELS: Record<string, string> = { filing: 'Filing importance', red_flag: 'Red flag severity', signal: 'Signal', fda: 'US FDA', rating: 'Credit rating' };
 
 const pct = (v: number | null | undefined, d = 1) => (v == null ? '—' : `${v >= 0 ? '+' : ''}${v.toFixed(d)}%`);
 const cr = (v: number | null) => (v == null ? '—' : (v / 1e7).toLocaleString('en-IN', { maximumFractionDigits: 1 }));

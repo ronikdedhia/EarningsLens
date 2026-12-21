@@ -77,8 +77,8 @@ export async function getPriceBars(ticker: string, fromIso: string): Promise<Dai
 // ── Events that need a price reaction ─────────────────────────────────────────
 
 // tone, promises (2026-12-20): transcript-level events, see utils/transcript-events.ts
-export type EventType = 'filing' | 'red_flag' | 'signal' | 'fda' | 'tone' | 'promises';
-export type EventType = 'filing' | 'red_flag' | 'signal' | 'fda' | 'rating';
+// rating (2026-12-20): credit-rating actions, see utils/credit-rating.ts
+export type EventType = 'filing' | 'red_flag' | 'signal' | 'fda' | 'tone' | 'promises' | 'rating';
 
 export interface MarketEvent {
   type:     EventType;
@@ -99,8 +99,7 @@ function splitTimestamp(ts: unknown): { date: string; minutes: number | null } |
 /** Events since `sinceIso` that don't yet have a complete (20-day) reaction. */
 export async function listEventsNeedingReaction(sinceIso: string): Promise<MarketEvent[]> {
   const done = `SELECT event_id FROM price_reactions WHERE event_type = ? AND complete = 1`;
-  const [filings, flags, signals, fda, toneRows, promiseRows, transcriptDone] = await Promise.all([
-  const [filings, flags, signals, fda, ratings] = await Promise.all([
+  const [filings, flags, signals, fda, toneRows, promiseRows, transcriptDone, ratings] = await Promise.all([
     db().execute({
       sql: `SELECT id, ticker, filing_date, filed_at, importance, filing_cat FROM daily_filings
             WHERE filing_date >= ? AND id NOT IN (${done})`,

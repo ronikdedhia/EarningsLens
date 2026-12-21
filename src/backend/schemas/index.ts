@@ -208,6 +208,7 @@ export const PresentationFactsSchema = z.object({
   })),
   segments: z.array(PresentationFigure),
   kpis:     z.array(PresentationFigure),
+});
 // ── Annual report notes (2026-12-20) ──────────────────────────────────────────
 // Amounts as printed, in the unit the note states (converted to rupees in annual-report.service.ts).
 // Types and relationships are strings normalised in code (utils/annual-report.ts): an enum the

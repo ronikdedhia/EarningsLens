@@ -367,6 +367,7 @@ const CREATE_TABLES = [
     attempted_on  TEXT,                        -- IST date of the last download/transcription attempt
     created_at    TEXT NOT NULL DEFAULT (datetime('now')),
     updated_at    TEXT NOT NULL DEFAULT (datetime('now'))
+  )`,
   // 2026-12-20: per-user alert emails (user-alerts.service.ts). Opt-in: email_enabled starts at 0.
   // The user's companies are their user_companies rows. email is the verified Clerk primary address,
   // read when alerts are switched on and cleared when they're off. unsubscribe_token is 32 random bytes (hex), used by the link in
@@ -380,6 +381,7 @@ const CREATE_TABLES = [
     unsubscribe_token TEXT NOT NULL UNIQUE,
     created_at        TEXT NOT NULL DEFAULT (datetime('now')),
     updated_at        TEXT NOT NULL DEFAULT (datetime('now'))
+  )`,
   // 2026-12-20: credit-rating actions read from credit_rating filings (ratings.service.ts), one row
   // per filing and instrument. '' (not NULL) for unknown ratings/outlook so UNIQUE dedups them.
   `CREATE TABLE IF NOT EXISTS credit_ratings (
@@ -418,6 +420,7 @@ const CREATE_TABLES = [
     unverified  TEXT NOT NULL DEFAULT '[]',  -- figures not found in the PDF
     filed_at    TEXT NOT NULL DEFAULT '',
     created_at  TEXT NOT NULL DEFAULT (datetime('now'))
+  )`,
   // 2026-12-20: related-party transactions and contingent liabilities read from each annual report
   // (annual-report.service.ts), one row per company and fiscal year (end year). rpt / contingent are
   // JSON: basis, unit, PDF pages, items in full rupees with quotes and verified flags.
@@ -478,6 +481,7 @@ const ADD_COLUMNS = [
   // user alert emails can tell what is new since the last one. Set by the triggers below.
   `ALTER TABLE guidance_promises ADD COLUMN resolved_at TEXT`,
   `ALTER TABLE shareholding ADD COLUMN created_at TEXT`,
+  `ALTER TABLE daily_filings ADD COLUMN extracted_at TEXT`,
 ];
 // 2026-12-20: triggers instead of app code, so the Render server (which resolves promises on
 // ingestion) never writes a column that a not-yet-migrated database lacks. Rows from before this
@@ -496,7 +500,6 @@ const CREATE_TRIGGERS = [
      UPDATE shareholding SET created_at = datetime('now') WHERE ticker = NEW.ticker AND period_end = NEW.period_end;
    END`,
   // 2026-12-20: when the rating or presentation reader last read this filing's PDF; NULL = not yet
-  `ALTER TABLE daily_filings ADD COLUMN extracted_at TEXT`,
 ];
 
 // price_reactions was first created with CHECK (event_type IN ('filing','red_flag','signal')).

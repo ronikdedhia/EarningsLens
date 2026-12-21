@@ -215,14 +215,6 @@ export function runDailyJobs(targetDate?: string): Promise<DailyJobsResult> {
       for (const m of o.messages) await send(m);
       if (o.done.length) console.log('[jobs] overviews:', o.done.join(', '), `(${o.remaining} left)`);
     });
-    // 2026-12-20: emails to users about their own companies, last, so they include what every step
-    // above stored. Off unless USER_ALERTS=1; only users who switched email on get one.
-    await step('user-alerts', 'alert emails to users who opted in', async () => {
-      if (process.env.USER_ALERTS !== '1') return;
-      const a = await sendUserAlerts();
-      result.userAlerts = a.sent;
-      console.log(`[jobs] user alerts: ${a.sent} sent, ${a.skipped} with nothing new, ${a.failures.length} failed`);
-      await send(failureNote('User alert emails', a.failures));
     // 2026-12-20: guidance, segments and KPIs from new investor presentations (deep tier, main model)
     await step('presentations', 'investor presentations: guidance, segments, KPIs', async () => {
       const p = await syncPresentations(Number(process.env.PRESENTATIONS_PER_RUN) || 2);
@@ -246,6 +238,15 @@ export function runDailyJobs(targetDate?: string): Promise<DailyJobsResult> {
       await send(failureNote('Annual reports', a.failures));
     });
 
+    // 2026-12-20: emails to users about their own companies, last, so they include what every step
+    // above stored. Off unless USER_ALERTS=1; only users who switched email on get one.
+    await step('user-alerts', 'alert emails to users who opted in', async () => {
+      if (process.env.USER_ALERTS !== '1') return;
+      const a = await sendUserAlerts();
+      result.userAlerts = a.sent;
+      console.log(`[jobs] user alerts: ${a.sent} sent, ${a.skipped} with nothing new, ${a.failures.length} failed`);
+      await send(failureNote('User alert emails', a.failures));
+    });
     return result;
   })().finally(() => { dailyInFlight = null; });
   return dailyInFlight;

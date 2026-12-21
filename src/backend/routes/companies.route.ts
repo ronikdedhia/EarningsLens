@@ -1,6 +1,5 @@
 import { Router, Request, Response } from 'express';
-import { listCompanies, listCompaniesWithStatus, getSystemStats, registerQuarter, getTranscriptStatus, addCompany, getCompany, getUserCompanyCount, isUserPremium, trackUserCompany } from '../services/turso.service';
-import { listCompanies, listCompaniesWithStatus, getSystemStats, registerQuarter, isQuarterIngested, addCompany, getCompany, companyLimitError, trackUserCompany } from '../services/turso.service';
+import { listCompanies, listCompaniesWithStatus, getSystemStats, registerQuarter, getTranscriptStatus, addCompany, getCompany, companyLimitError, trackUserCompany } from '../services/turso.service';
 import { discoverPdfUrl } from '../services/concall-discovery.service';
 import { getCompanyInfoFromScreener, searchCompanies } from '../services/screener.service';
 import { getLastNQuarters } from '../utils/quarters';

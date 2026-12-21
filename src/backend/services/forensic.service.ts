@@ -290,22 +290,16 @@ export async function listForensicFlags(ticker?: string): Promise<StoredForensic
 }
 
 export async function forensicInputFor(ticker: string, sector: string, today = istDate(new Date())): Promise<ForensicInput> {
-  const [rows, holdings, pledge, filings, ratings] = await Promise.all([
+  const [rows, holdings, pledge, filings, ratings, annualReports] = await Promise.all([
     listFinancials(ticker), listShareholding(ticker), latestPledge(ticker), getDailyFilings({ ticker, limit: 500 }),
     listCreditRatings(ticker, addDays(today, -400)).catch(() => undefined),   // table absent before db:init
+    listAnnualReports(ticker),
   ]);
   return {
     rows, holdings, pledge: pledgeState(pledge), today, financial: FINANCIAL_SECTOR.test(sector),
-    filings: filings.map(f => ({ date: f.filingDate, title: f.title })), ratings,
-  const [rows, holdings, pledge, filings, annualReports] = await Promise.all([
-    listFinancials(ticker), listShareholding(ticker), latestPledge(ticker), getDailyFilings({ ticker, limit: 500 }), listAnnualReports(ticker),
-  ]);
-  return {
-    rows, holdings, pledge: pledgeState(pledge), today, financial: FINANCIAL_SECTOR.test(sector),
-    filings: filings.map(f => ({ date: f.filingDate, title: f.title })), annualReports,
+    filings: filings.map(f => ({ date: f.filingDate, title: f.title })), ratings, annualReports,
   };
 }
-
 /**
  * Runs every check for every tracked company and replaces the stored flags. Returns one
  * Telegram message per company with a new or worse Medium/High flag. The first run (empty

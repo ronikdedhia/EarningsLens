@@ -432,12 +432,16 @@ export async function getUserCompanyCount(clerkUserId: string): Promise<number> 
   return (rows[0]?.n as number) ?? 0;
 }
 
+/** 2026-12-21: is_premium (set by hand) or paid Premium that hasn't ended (billing.service.ts). */
 export async function isUserPremium(clerkUserId: string): Promise<boolean> {
   const { rows } = await db().execute({
     sql: 'SELECT is_premium FROM users WHERE clerk_user_id = ?',
     args: [clerkUserId],
   });
-  return (rows[0]?.is_premium as number) === 1;
+  if (Number(rows[0]?.is_premium ?? 0) === 1) return true;
+  const { paidPremiumUntil, sqlTime } = await import('./billing.service');
+  const until = await paidPremiumUntil(clerkUserId);
+  return !!until && until > sqlTime(new Date());
 }
 
 export async function upsertUser(clerkUserId: string): Promise<void> {

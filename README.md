@@ -367,7 +367,7 @@ Powered by **Clerk** (`@clerk/nextjs` v5).
 - `/c/<ticker>` — public company pages, when turned on (see [Public company pages](#public-company-pages-cticker-off-by-default))
 - Backend — every `/api` route requires a Clerk session token (`Authorization: Bearer`, attached by `src/frontend/api.ts`), except: the read-only routes the public overview uses (`GET /api/companies`, `GET /api/insights/:ticker`, `GET /api/sentiment`); the public company page routes (`GET /api/public/companies`, `GET /api/public/company/:ticker`, 404 unless `PUBLIC_PAGES=1`); the alert emails' unsubscribe link (`GET /api/alerts/unsubscribe`, authorised by its token); and the QStash-signed schedule/worker routes. See `src/backend/middleware/auth.ts`.
 - Free users — 2 company limit in Coverage (enforced at API level, 402 response; the user id comes from the verified token)
-- Premium users — `is_premium = 1` in `users` table (Stripe integration pending)
+- Premium users — `is_premium = 1` in `users` (set by hand, no end date), or paid Premium from **Razorpay** (2026-12-21, demo): the Plan panel on Coverage opens Razorpay Checkout for a one-time payment (`PREMIUM_PRICE_INR`, default ₹499) for `PREMIUM_DAYS` (default 30) days. The backend creates the order, checks Razorpay's payment signature, and stores the order and its end date in `billing_orders`; paying again adds time. With test keys (`rzp_test_…`) no money moves and the panel says so (test UPI ID `success@razorpay`). No subscriptions or webhooks; live use would need KYC, live keys, and policy pages.
 
 ---
 
@@ -650,6 +650,9 @@ npm run eval:label       # Sample stored red flags/promises to label: -- --task 
 | GET | `/api/views/coverage` | Company counts by tier |
 | GET | `/api/companies?scope=all` | Every tracked company with tier and watch (the default lists deep coverage with transcript status) |
 | POST | `/api/telegram/webhook` | Telegram bot updates (secret-token header) |
+| GET | `/api/billing/status` | Plan: Premium state and end date, price, test mode |
+| POST | `/api/billing/order` | Razorpay order for one Premium period |
+| POST | `/api/billing/verify` | Check Razorpay Checkout's payment signature and record Premium |
 | GET | `/api/alerts/prefs` | Your alert settings: `emailEnabled`, `frequency`, `email`, `lastSentAt` |
 | PUT | `/api/alerts/prefs` | `{ emailEnabled?, frequency?: "daily" \| "weekly" }`; switching on reads your email from Clerk |
 | GET | `/api/alerts/watchlist` | Your companies and the free-tier limit (`null` for premium) |

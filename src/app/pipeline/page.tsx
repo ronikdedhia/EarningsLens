@@ -1,5 +1,6 @@
 import ManageCompanies from '@/frontend/ManageCompanies';
 import AlertsPanel from '@/frontend/AlertsPanel';
+import BillingPanel from '@/frontend/BillingPanel';
 import AuthGate from '@/frontend/AuthGate';
 
 export const metadata = { title: 'Coverage — EarningsLens' };
@@ -12,6 +13,7 @@ export default function PipelinePage() {
     >
       <div className="space-y-6">
         <ManageCompanies />
+        <BillingPanel />
         <AlertsPanel />
       </div>
     </AuthGate>

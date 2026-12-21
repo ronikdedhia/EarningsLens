@@ -117,6 +117,20 @@ const CREATE_TABLES = [
     UNIQUE(ticker, quarter)
   )`,
 
+  // 2026-12-21: Razorpay demo payments, one row per order (billing.service.ts, which also creates it on first use)
+  `CREATE TABLE IF NOT EXISTS billing_orders (
+    order_id      TEXT PRIMARY KEY,
+    clerk_user_id TEXT NOT NULL,
+    amount_paise  INTEGER NOT NULL,
+    currency      TEXT NOT NULL DEFAULT 'INR',
+    days          INTEGER NOT NULL,
+    test_mode     INTEGER NOT NULL DEFAULT 1,
+    status        TEXT NOT NULL DEFAULT 'created' CHECK (status IN ('created','paid')),
+    payment_id    TEXT,
+    premium_until TEXT,
+    created_at    TEXT NOT NULL DEFAULT (datetime('now')),
+    paid_at       TEXT
+  )`,
   `CREATE TABLE IF NOT EXISTS users (
     clerk_user_id TEXT PRIMARY KEY,
     is_premium    INTEGER NOT NULL DEFAULT 0,

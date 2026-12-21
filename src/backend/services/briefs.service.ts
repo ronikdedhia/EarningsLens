@@ -11,6 +11,7 @@ import { getValuation, valuationLines } from './valuation.service';
 import { listShareholding, compareHoldings, formatHoldingsMessage } from './shareholding.service';
 import { listFdaEvents, orderSummary, isBadFda, FDA_LABELS } from './corporate-events.service';
 import { isNotable, signalLine } from './signals.service';
+import { getLatestPresentation, presentationBriefLines } from './presentations.service';
 import type { SignalRow } from './market-store.service';
 
 // ── Board meetings ────────────────────────────────────────────────────────────
@@ -136,11 +137,12 @@ export async function assembleBrief(ticker: string, meetingDate: string, descrip
   const views = preferredViews(buildQuarterViews(financials));
   const redFlags = lastCall ? await getRedFlags(ticker, lastCall) : [];
 
-  const [valuation, holdings, fda, orders] = await Promise.all([
+  const [valuation, holdings, fda, orders, deck] = await Promise.all([
     getValuation(ticker).then(valuationLines).catch(() => [] as string[]),
     listShareholding(ticker).catch(() => []),
     listFdaEvents({ ticker, sinceIso: addDays(today, -180), limit: 6 }).catch(() => []),
     orderSummary(ticker).catch(() => null),
+    getLatestPresentation(ticker).catch(() => null),
   ]);
   const cur = holdings[holdings.length - 1];
   const holdingLines = cur
@@ -153,6 +155,8 @@ export async function assembleBrief(ticker: string, meetingDate: string, descrip
     { title: 'Order wins, last 12 months', lines: orders && orders.last12mCount
       ? [escapeHtml(`${orders.last12mCount} orders, ${crore(orders.last12mInr)}${orders.coverage != null ? ` = ${orders.coverage.toFixed(2)}× TTM revenue` : ''}`)]
       : [] },
+    // 2026-12-20: guidance from the last investor presentation (kept apart from call promises)
+    { title: `Guidance in the last presentation${deck?.quarter ? ` (${deck.quarter})` : ''}`, lines: presentationBriefLines(deck, today) },
   ];
 
   return {

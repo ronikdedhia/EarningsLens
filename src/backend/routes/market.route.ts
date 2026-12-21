@@ -13,7 +13,7 @@ import { listFdaEvents, listOrders, orderSummary, FDA_LABELS, isBadFda } from '.
 const router = Router();
 
 const ticker = (req: Request) => (req.query.ticker as string | undefined)?.trim().toUpperCase() || undefined;
-const EVENT_TYPES = new Set(['filing', 'red_flag', 'signal', 'fda']);
+const EVENT_TYPES = new Set(['filing', 'red_flag', 'signal', 'fda', 'rating']);   // 2026-12-20: + credit-rating actions
 
 // GET /api/market/reactions/summary[?ticker=X] — average move after each kind of event
 router.get('/reactions/summary', async (req: Request, res: Response) => {
@@ -21,10 +21,10 @@ router.get('/reactions/summary', async (req: Request, res: Response) => {
   return res.json({ buckets: summarize(rows), events: rows.length });
 });
 
-// GET /api/market/reactions?ticker=X[&type=filing|red_flag|signal]
+// GET /api/market/reactions?ticker=X[&type=filing|red_flag|signal|fda|rating]
 router.get('/reactions', async (req: Request, res: Response) => {
   const type = req.query.type as string | undefined;
-  if (type && !EVENT_TYPES.has(type)) return res.status(400).json({ error: 'type must be filing, red_flag or signal' });
+  if (type && !EVENT_TYPES.has(type)) return res.status(400).json({ error: 'type must be filing, red_flag, signal, fda or rating' });
   const rows = await listReactions({ ticker: ticker(req), eventType: type as EventType | undefined });
   return res.json({ reactions: rows.slice(0, 500) });
 });

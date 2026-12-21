@@ -16,6 +16,8 @@ import { runScans } from './scans.service';
 import { refreshOverviews } from './overview.service';
 import { runDeepQueue, runBackfill } from './coverage.service';
 import { buildViews } from './market-views.service';
+import { syncCreditRatings } from './ratings.service';
+import { syncPresentations } from './presentations.service';
 import { snapshot, diff, formatStep, type StepCost } from './usage.service';
 
 async function send(html: string | null) {
@@ -83,6 +85,14 @@ export function runDailyJobs(targetDate?: string): Promise<DailyJobsResult> {
       Object.assign(result, await runDailyFilingsScrape(targetDate));
     });
 
+    // 2026-12-20: rating actions from today's credit_rating filings, before the reactions and
+    // forensic steps that read them. Rules first; the fast model (its own Groq limit, not the main
+    // model's) only for letters the rules can't read, RATING_EXTRACT_PER_RUN a run.
+    await step('ratings', 'credit rating actions from rating filings', async () => {
+      const r = await syncCreditRatings();
+      for (const m of r.messages) await send(m);
+      if (r.read) console.log(`[jobs] ratings: ${r.read} filings read, ${r.stored} actions, ${r.modelCalls} by model${r.stoppedByQuota ? ' (Groq daily cap)' : ''}`);
+    });
     await step('signals', 'insider trades, SAST, pledges, bulk/block deals', async () => {
       const s = await syncSignals({ sinceDays: 7 });
       result.signals = s.added.length;
@@ -180,6 +190,12 @@ export function runDailyJobs(targetDate?: string): Promise<DailyJobsResult> {
       const o = await refreshOverviews(Number(process.env.OVERVIEW_PER_DAY) || 2);
       for (const m of o.messages) await send(m);
       if (o.done.length) console.log('[jobs] overviews:', o.done.join(', '), `(${o.remaining} left)`);
+    });
+    // 2026-12-20: guidance, segments and KPIs from new investor presentations (deep tier, main model)
+    await step('presentations', 'investor presentations: guidance, segments, KPIs', async () => {
+      const p = await syncPresentations(Number(process.env.PRESENTATIONS_PER_RUN) || 2);
+      if (p.done.length) console.log('[jobs] presentations:', p.done.join(', '), `(${p.remaining} left)`);
+      await send(failureNote('Presentations', p.failures));
     });
 
     return result;

@@ -171,3 +171,41 @@ export const TranscriptDiffSchema = z.object({
   toneShift: z.string(),
   summary:   z.string(),
 });
+
+// ── Credit ratings (2026-12-20) ───────────────────────────────────────────────
+// Fallback for rating letters the rules can't read (utils/credit-rating.ts). Free text, mapped in
+// code: an enum makes Groq reject the whole response over a wording difference.
+export const CreditRatingExtractSchema = z.object({
+  ratings: z.array(z.object({
+    agency:     z.string(),
+    instrument: z.string(),
+    action:     z.string(),
+    ratingFrom: z.string().nullable(),
+    ratingTo:   z.string().nullable(),
+    outlook:    z.string().nullable(),
+    evidence:   z.string(),
+  })),
+});
+
+// ── Investor presentations (2026-12-20) ───────────────────────────────────────
+// Lengths and counts are capped in code (utils/presentations.ts): a schema limit makes Groq reject
+// the whole response.
+const PresentationFigure = z.object({
+  name:   z.string(),
+  value:  z.string(),            // as written, e.g. "1,250"
+  unit:   z.string(),            // e.g. "₹ Cr", "%", "MT"
+  period: z.string(),            // e.g. "Q2FY27", "H1FY27"
+  quote:  z.string(),            // the line, copied exactly
+  page:   z.number().nullable(), // from the [Page n] markers
+});
+export const PresentationFactsSchema = z.object({
+  guidance: z.array(z.object({
+    metric:    z.string(),
+    target:    z.string(),
+    timeframe: z.string(),
+    quote:     z.string(),
+    page:      z.number().nullable(),
+  })),
+  segments: z.array(PresentationFigure),
+  kpis:     z.array(PresentationFigure),
+});

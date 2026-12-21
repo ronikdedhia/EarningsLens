@@ -25,7 +25,7 @@ interface Signal {
 }
 interface Meeting { ticker: string; meetingDate: string; purpose: string; briefSentAt: string | null }
 
-const LABELS: Record<string, string> = { filing: 'Filing importance', red_flag: 'Red flag severity', signal: 'Signal', fda: 'US FDA' };
+const LABELS: Record<string, string> = { filing: 'Filing importance', red_flag: 'Red flag severity', signal: 'Signal', fda: 'US FDA', rating: 'Credit rating' };
 
 const pct = (v: number | null | undefined, d = 1) => (v == null ? '—' : `${v >= 0 ? '+' : ''}${v.toFixed(d)}%`);
 const cr = (v: number | null) => (v == null ? '—' : (v / 1e7).toLocaleString('en-IN', { maximumFractionDigits: 1 }));

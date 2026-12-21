@@ -36,3 +36,29 @@ export async function fetchPdfText(url: string): Promise<string> {
   const { text } = await pdfParse(buffer);
   return text;
 }
+
+/**
+ * 2026-12-20: text per page (investor presentations: each fact keeps the slide it came from).
+ * Same text as fetchPdfText, collected page by page through pdf-parse's pagerender hook, which
+ * renders pages one after another, so the array is in page order.
+ */
+export async function fetchPdfPages(url: string): Promise<string[]> {
+  const buffer = await fetchPdfBuffer(url);
+  const pdfParse = (await import('pdf-parse')).default;
+  const pages: string[] = [];
+  type TextItem = { str: string; transform: number[] };
+  type PageData = { getTextContent: (o: object) => Promise<{ items: TextItem[] }> };
+  await pdfParse(buffer, {
+    pagerender: async (pageData: PageData) => {
+      const content = await pageData.getTextContent({ normalizeWhitespace: false, disableCombineTextItems: false });
+      let lastY: number | undefined, text = '';
+      for (const item of content.items) {
+        text += lastY === undefined || lastY === item.transform[5] ? item.str : `\n${item.str}`;
+        lastY = item.transform[5];
+      }
+      pages.push(text);
+      return text;
+    },
+  });
+  return pages;
+}

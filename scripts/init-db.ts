@@ -349,6 +349,45 @@ const CREATE_TABLES = [
     sources      TEXT NOT NULL DEFAULT '[]',
     generated_at TEXT NOT NULL DEFAULT (datetime('now'))
   )`,
+  // 2026-12-20: credit-rating actions read from credit_rating filings (ratings.service.ts), one row
+  // per filing and instrument. '' (not NULL) for unknown ratings/outlook so UNIQUE dedups them.
+  `CREATE TABLE IF NOT EXISTS credit_ratings (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    ticker      TEXT NOT NULL,
+    filing_id   INTEGER NOT NULL,          -- daily_filings.id
+    agency      TEXT NOT NULL,             -- CRISIL | ICRA | CARE | India Ratings | Acuité | Brickwork | Infomerics
+    instrument  TEXT NOT NULL DEFAULT '',
+    action      TEXT NOT NULL,             -- assigned | reaffirmed | upgraded | downgraded | watch_* | withdrawn | outlook_changed
+    rating_from TEXT NOT NULL DEFAULT '',
+    rating_to   TEXT NOT NULL DEFAULT '',
+    outlook     TEXT NOT NULL DEFAULT '',
+    direction   INTEGER NOT NULL DEFAULT 0 CHECK (direction IN (-1, 0, 1)),
+    rated_at    TEXT NOT NULL,             -- exchange time of the filing
+    method      TEXT NOT NULL CHECK (method IN ('rule','model')),
+    evidence    TEXT NOT NULL DEFAULT '',
+    created_at  TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE(filing_id, agency, instrument, rating_to)
+  )`,
+  // 2026-12-20: guidance, segment figures and KPIs from investor presentations of deep-coverage
+  // companies (presentations.service.ts). Guidance: name = metric, value = target, period =
+  // timeframe. verified = quote found in the PDF and every figure matched (utils/number-check.ts).
+  `CREATE TABLE IF NOT EXISTS presentation_facts (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    ticker      TEXT NOT NULL,
+    filing_id   INTEGER NOT NULL,          -- daily_filings.id
+    quarter     TEXT NOT NULL DEFAULT '',  -- e.g. Q2FY27, when the deck says
+    kind        TEXT NOT NULL CHECK (kind IN ('guidance','segment','kpi')),
+    name        TEXT NOT NULL,
+    value       TEXT NOT NULL DEFAULT '',
+    unit        TEXT NOT NULL DEFAULT '',
+    period      TEXT NOT NULL DEFAULT '',
+    quote       TEXT NOT NULL DEFAULT '',
+    page        INTEGER,
+    verified    INTEGER NOT NULL DEFAULT 0,
+    unverified  TEXT NOT NULL DEFAULT '[]',  -- figures not found in the PDF
+    filed_at    TEXT NOT NULL DEFAULT '',
+    created_at  TEXT NOT NULL DEFAULT (datetime('now'))
+  )`,
 ];
 
 // ── Migrations: add columns to existing tables ───────────────────────────────
@@ -386,6 +425,8 @@ const ADD_COLUMNS = [
   `ALTER TABLE quarter_index ADD COLUMN pruned_at TEXT`,
   // failed history loads; after 3 the company is marked loaded so it stops blocking the queue
   `ALTER TABLE companies ADD COLUMN backfill_tries INTEGER NOT NULL DEFAULT 0`,
+  // 2026-12-20: when the rating or presentation reader last read this filing's PDF; NULL = not yet
+  `ALTER TABLE daily_filings ADD COLUMN extracted_at TEXT`,
 ];
 
 // price_reactions was first created with CHECK (event_type IN ('filing','red_flag','signal')).
@@ -437,6 +478,9 @@ const CREATE_INDEXES = [
   `CREATE INDEX IF NOT EXISTS idx_prices_date        ON price_history (trade_date)`,
   `CREATE INDEX IF NOT EXISTS idx_scan_history_at    ON scan_history (at)`,
   `CREATE INDEX IF NOT EXISTS idx_financials_period  ON quarterly_financials (period_end)`,
+  `CREATE INDEX IF NOT EXISTS idx_ratings_ticker     ON credit_ratings (ticker, rated_at DESC)`,
+  `CREATE INDEX IF NOT EXISTS idx_ratings_filing     ON credit_ratings (filing_id)`,
+  `CREATE INDEX IF NOT EXISTS idx_pres_facts_ticker  ON presentation_facts (ticker, filing_id)`,
 ];
 
 // ── Seed companies ────────────────────────────────────────────────────────────

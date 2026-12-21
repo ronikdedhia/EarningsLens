@@ -4,6 +4,7 @@ import { forensicChecks, forensicInputFor, listForensicFlags, FORENSIC_CHECKS } 
 import { SCANS, listScanMembers, scanInputFor, evaluateScans } from '../services/scans.service';
 import { getOverview, buildOverview } from '../services/overview.service';
 import { DailyLimitError } from '../services/llm';
+import { readPeers, MIN_PEERS } from '../services/peers.service';
 
 // 2026-12-14: Company page (overview, growth catalysts, forensic checks, fundamentals, scans)
 // and the Scans page. All behind sign-in (middleware/auth.ts: not in PUBLIC_GET).
@@ -43,6 +44,20 @@ router.get('/profile', safe(async (req: Request, res: Response) => {
       unknown: scans.unknown.length,
     },
   });
+}));
+
+// GET /api/company/peers?ticker=X — the company's sector peers, built by the 16:00 job (peers.service.ts)
+router.get('/peers', safe(async (req: Request, res: Response) => {
+  const t = ticker(req);
+  if (!t) return res.status(400).json({ error: 'ticker required' });
+  const company = await getCompany(t);
+  if (!company) return res.status(404).json({ error: `${t} is not tracked` });
+  if (!company.sector.trim()) return res.json({ ticker: t, sector: null, peers: null, reason: 'no sector on record' });
+  const view = await readPeers(company.sector);
+  if (!view) return res.json({ ticker: t, sector: company.sector, peers: null, reason: 'not built yet: the 16:00 job builds it' });
+  const enough = view.content.rows.length >= MIN_PEERS;
+  return res.json({ ticker: t, sector: company.sector, updatedAt: view.updatedAt, peers: view.content,
+    reason: enough ? null : `only ${view.content.rows.length} tracked companies in this sector` });
 }));
 
 // GET /api/company/scans — every scan, its rule, and the companies in it at the last daily run

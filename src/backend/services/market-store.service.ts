@@ -302,6 +302,17 @@ export async function listFinancialsForPeriods(periodEnds: string[]): Promise<Fi
   return rows.map(r => toFinancialRow(r as unknown as Record<string, unknown>));
 }
 
+/** 2026-12-20: every company's quarters ending on or after a date, balance sheet included (peer comparison). */
+export async function listFinancialsFrom(periodEndFrom: string): Promise<FinancialRow[]> {
+  const { rows } = await db().execute({
+    sql: `SELECT ticker, quarter, period_end, basis, revenue, other_income, finance_costs, depreciation,
+                 exceptional, pbt, pat, eps, ebitda, shares, debt, cash, statements, filed_at, seq_id, source_url
+          FROM quarterly_financials WHERE period_end >= ? ORDER BY ticker, period_end`,
+    args: [periodEndFrom],
+  });
+  return rows.map(r => toFinancialRow(r as unknown as Record<string, unknown>));
+}
+
 /** Results filed since a date (the Saturday digest and the tracker's season). */
 export async function listFinancialsFiledSince(sinceIso: string): Promise<FinancialRow[]> {
   const { rows } = await db().execute({

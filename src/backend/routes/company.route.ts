@@ -5,8 +5,12 @@ import { SCANS, listScanMembers, scanInputFor, evaluateScans } from '../services
 import { getOverview, buildOverview } from '../services/overview.service';
 import { DailyLimitError } from '../services/llm';
 import { readPeers, MIN_PEERS } from '../services/peers.service';
+import { listCreditRatings } from '../services/ratings.service';
+import { getLatestPresentation } from '../services/presentations.service';
+import { reactionLabel } from '../utils/credit-rating';
 
 // 2026-12-14: Company page (overview, growth catalysts, forensic checks, fundamentals, scans)
+// 2026-12-20: + credit-rating history and the latest investor presentation's facts
 // and the Scans page. All behind sign-in (middleware/auth.ts: not in PUBLIC_GET).
 
 const router = Router();
@@ -24,8 +28,9 @@ router.get('/profile', safe(async (req: Request, res: Response) => {
   if (!t) return res.status(400).json({ error: 'ticker required' });
   const company = await getCompany(t);
   if (!company) return res.status(404).json({ error: `${t} is not tracked` });
-  const [fInput, sInput, stored, overview] = await Promise.all([
+  const [fInput, sInput, stored, overview, ratings, presentation] = await Promise.all([
     forensicInputFor(t, company.sector), scanInputFor(t), listForensicFlags(t), getOverview(t),
+    listCreditRatings(t).catch(() => []), getLatestPresentation(t).catch(() => null),   // tables absent before db:init
   ]);
   const forensic = forensicChecks(fInput);
   const firstSeen = new Map(stored.map(s => [s.checkId, s.firstSeen]));
@@ -43,6 +48,8 @@ router.get('/profile', safe(async (req: Request, res: Response) => {
       matches: scans.matches.map(m => ({ ...m, label: SCANS.find(s => s.id === m.scan)?.label ?? m.scan })),
       unknown: scans.unknown.length,
     },
+    ratings: ratings.map(r => ({ ...r, label: reactionLabel(r.action, r.direction) })),
+    presentation,
   });
 }));
 

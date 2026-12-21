@@ -7,6 +7,8 @@ import { listShareholding, type ShareholdingRow } from './shareholding.service';
 import { chooseBasis, ttmAt, debtOf, latestBalanceSheet } from './fundamentals.service';
 import { pledgeState, type PledgeState } from './scans.service';
 import { istDate, addDays } from './nse.service';
+import { listCreditRatings, type StoredRating } from './ratings.service';
+import { isSubInvestmentGrade, ratingChange, ACTION_WORDS } from '../utils/credit-rating';
 
 // 2026-12-14: forensic accounting checks on what companies actually file, next to the
 // transcript red flags (redflags.graph.ts reads what management SAYS; this reads the numbers).
@@ -31,6 +33,8 @@ export interface ForensicInput {
   filings:   Array<{ date: string; title: string }>;
   financial: boolean;             // bank / NBFC / insurer: working-capital and cash/debt checks don't apply
   today:     string;
+  // 2026-12-20: credit-rating actions (ratings.service.ts); absent = not loaded, so not checked
+  ratings?:  Array<Pick<StoredRating, 'agency' | 'instrument' | 'action' | 'ratingFrom' | 'ratingTo' | 'ratedAt'>>;
 }
 
 export const FORENSIC_CHECKS: Record<string, { label: string; rule: string }> = {
@@ -46,6 +50,7 @@ export const FORENSIC_CHECKS: Record<string, { label: string; rule: string }> = 
   promoter_pledge:        { label: 'Promoter pledge',              rule: '10%+ of promoter shares pledged (High at 25%, or when rising)' },
   promoter_stake_fall:    { label: 'Promoter stake falling',       rule: 'Promoter holding down 2+ pp over four quarters (High at 5 pp)' },
   auditor_exit:           { label: 'Auditor resigned',             rule: 'An auditor resignation filed in the last 12 months' },
+  rating_downgrade:       { label: 'Credit rating downgraded / negative watch', rule: 'A credit rating downgrade or rating watch with negative implications in the last 12 months (High when the new rating is below investment grade)' },
 };
 
 const RANK: Record<Severity, number> = { Low: 1, Medium: 2, High: 3 };
@@ -166,6 +171,18 @@ export function forensicChecks(i: ForensicInput): { flags: ForensicFlag[]; notCh
   const exit = i.filings.find(f => f.date >= since && /auditor/i.test(f.title) && /resign|cessation|ceased/i.test(f.title));
   if (exit) add('auditor_exit', 'High', `${exit.title.slice(0, 140)} (${exit.date})`);
 
+  // 2026-12-20: lenders' view of the company, from the rating agencies' own letters
+  if (i.ratings) {
+    checked.add('rating_downgrade');
+    const bad = i.ratings.filter(r => r.ratedAt.slice(0, 10) >= since && (r.action === 'downgraded' || r.action === 'watch_negative'))
+      .sort((a, b) => b.ratedAt.localeCompare(a.ratedAt));
+    if (bad.length) {
+      const r = bad[0];
+      add('rating_downgrade', bad.some(x => isSubInvestmentGrade(x.ratingTo)) ? 'High' : 'Medium',
+        `${r.agency} ${ACTION_WORDS[r.action]} ${r.instrument} ${ratingChange(r)} (${r.ratedAt.slice(0, 10)})${bad.length > 1 ? `; ${bad.length - 1} more in 12 months` : ''}`);
+    }
+  }
+
   flags.sort((a, b) => RANK[b.severity] - RANK[a.severity]);
   return { flags, notChecked: Object.keys(FORENSIC_CHECKS).filter(k => !checked.has(k)) };
 }
@@ -204,12 +221,13 @@ export async function listForensicFlags(ticker?: string): Promise<StoredForensic
 const FINANCIAL_SECTOR = /bank|financ|nbfc|insur|lending|capital market/i;
 
 export async function forensicInputFor(ticker: string, sector: string, today = istDate(new Date())): Promise<ForensicInput> {
-  const [rows, holdings, pledge, filings] = await Promise.all([
+  const [rows, holdings, pledge, filings, ratings] = await Promise.all([
     listFinancials(ticker), listShareholding(ticker), latestPledge(ticker), getDailyFilings({ ticker, limit: 500 }),
+    listCreditRatings(ticker, addDays(today, -400)).catch(() => undefined),   // table absent before db:init
   ]);
   return {
     rows, holdings, pledge: pledgeState(pledge), today, financial: FINANCIAL_SECTOR.test(sector),
-    filings: filings.map(f => ({ date: f.filingDate, title: f.title })),
+    filings: filings.map(f => ({ date: f.filingDate, title: f.title })), ratings,
   };
 }
 

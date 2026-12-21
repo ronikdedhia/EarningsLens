@@ -8,6 +8,8 @@ import PeerTable from './PeerTable';
 // 2026-12-14: one page per company: business overview and growth catalysts (LLM, from the
 // latest call), forensic accounting checks and fundamentals (from the filed numbers), and the
 // scans it matches. Data: GET /api/company/profile.
+// 2026-12-20: + credit-rating history (from rating filings) and facts from the latest investor
+// presentation (guidance, segments, KPIs, each with its page and a verified flag).
 
 const API = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:3001';
 
@@ -26,12 +28,20 @@ interface Metrics {
   debt: number | null; debtChangePct: number | null; debtToEquity: number | null; roce: number | null;
   cwipPct: number | null; close: number | null; fromHighPct: number | null; sma50: number | null; sma200: number | null;
 }
+interface Rating {
+  id: number; agency: string; instrument: string; action: string; label: string; ratingFrom: string | null; ratingTo: string | null;
+  outlook: string | null; direction: number; ratedAt: string; method: 'rule' | 'model'; evidence: string;
+}
+interface Fact { kind: 'guidance' | 'segment' | 'kpi'; name: string; value: string; unit: string; period: string; quote: string; page: number | null; verified: boolean; unverified: string[] }
+interface Presentation { filingId: number; title: string; pdfUrl: string; filedAt: string; quarter: string | null; facts: Fact[] }
 interface Profile {
   company: { ticker: string; name: string; sector: string };
   overview: StoredOverview | null;
   metrics: Metrics;
   forensic: { flags: Flag[]; notChecked: string[]; checks: Array<{ id: string; label: string; rule: string }> };
   scans: { matches: Array<{ scan: string; label: string; detail: string }>; unknown: number };
+  ratings?: Rating[];
+  presentation?: Presentation | null;
 }
 
 const SEVERITY: Record<string, string> = {
@@ -59,6 +69,73 @@ function Section({ title, children, right }: { title: string; children: React.Re
       </div>
       {children}
     </section>
+  );
+}
+
+const ACTION: Record<string, string> = {
+  upgrade: 'Upgraded', downgrade: 'Downgraded', reaffirm: 'Reaffirmed', assign: 'Assigned', withdraw: 'Withdrawn',
+  watch_negative: 'Watch (negative)', watch_positive: 'Watch (positive)', watch_developing: 'Watch (developing)',
+  outlook_up: 'Outlook improved', outlook_down: 'Outlook cut', outlook_change: 'Outlook changed',
+};
+
+function RatingHistory({ ratings }: { ratings: Rating[] }) {
+  return (
+    <div className="overflow-x-auto">
+      <table className="w-full text-xs">
+        <thead className="text-slate-500">
+          <tr className="border-b border-slate-700 text-left">
+            <th className="py-1.5 pr-3">Date</th><th className="pr-3">Agency</th><th className="pr-3">Instrument</th>
+            <th className="pr-3">Action</th><th className="pr-3">Rating</th><th>Outlook</th>
+          </tr>
+        </thead>
+        <tbody>
+          {ratings.map(r => (
+            <tr key={r.id} className="border-b border-slate-800" title={r.evidence}>
+              <td className="py-1.5 pr-3 text-slate-400 whitespace-nowrap">{r.ratedAt.slice(0, 10)}</td>
+              <td className="pr-3 text-slate-200">{r.agency}</td>
+              <td className="pr-3 text-slate-300">{r.instrument}</td>
+              <td className={`pr-3 ${tone(r.direction)}`}>{ACTION[r.label] ?? r.label}{r.method === 'model' && <span className="text-slate-500"> · AI-read</span>}</td>
+              <td className="pr-3 text-slate-200 whitespace-nowrap">{r.ratingFrom ? `${r.ratingFrom} → ` : ''}{r.ratingTo ?? '—'}</td>
+              <td className="text-slate-400">{r.outlook ?? '—'}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function FactRows({ facts, guidance }: { facts: Fact[]; guidance?: boolean }) {
+  return (
+    <ul className="space-y-1">
+      {facts.map((f, i) => (
+        <li key={i} className="text-xs text-slate-300" title={f.quote}>
+          <b className="text-slate-100">{f.name}</b>: {f.value}{f.unit && !guidance ? ` ${f.unit}` : ''}
+          {f.period && <span className="text-slate-400"> ({f.period})</span>}
+          {f.page && <span className="text-slate-500"> · p.{f.page}</span>}
+          {!f.verified && <span className="text-amber-400"> · ⚠ not verified{f.unverified.length ? `: ${f.unverified.join(', ')}` : ''}</span>}
+          {guidance && f.quote && <div className="text-[11px] text-slate-500 italic ml-2">“{f.quote}”</div>}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function PresentationFacts({ p }: { p: Presentation }) {
+  const guidance = p.facts.filter(f => f.kind === 'guidance');
+  const segments = p.facts.filter(f => f.kind === 'segment');
+  const kpis = p.facts.filter(f => f.kind === 'kpi');
+  return (
+    <div className="space-y-3">
+      {guidance.length > 0 && <div><div className="text-xs text-slate-500 mb-1">Guidance</div><FactRows facts={guidance} guidance /></div>}
+      {segments.length > 0 && <div><div className="text-xs text-slate-500 mb-1">Segments</div><FactRows facts={segments} /></div>}
+      {kpis.length > 0 && <div><div className="text-xs text-slate-500 mb-1">Operating KPIs</div><FactRows facts={kpis} /></div>}
+      {!p.facts.length && <p className="text-xs text-slate-400">No guidance or figures could be read from this deck.</p>}
+      <p className="text-[11px] text-slate-500">
+        <a href={p.pdfUrl} target="_blank" rel="noopener noreferrer" className="underline hover:text-slate-300">{p.title}</a>, filed {p.filedAt.slice(0, 10)} ·
+        read by an AI model; figures are checked against the deck and marked ⚠ when not found there. Kept apart from the call promises.
+      </p>
+    </div>
   );
 }
 
@@ -230,6 +307,12 @@ export default function CompanyProfile() {
             </Section>
           )}
 
+          {data.presentation && (
+            <Section title={`From the latest presentation${data.presentation.quarter ? ` (${data.presentation.quarter})` : ''}`}>
+              <PresentationFacts p={data.presentation} />
+            </Section>
+          )}
+
           <Section
             title={`Forensic checks — ${data.forensic.flags.length ? `${data.forensic.flags.length} flag${data.forensic.flags.length > 1 ? 's' : ''}` : 'no flags'}`}
             right={<button onClick={() => setShowRules(s => !s)} className="text-[11px] text-slate-400 hover:text-slate-200">{showRules ? 'Hide rules' : 'Show rules'}</button>}
@@ -255,6 +338,13 @@ export default function CompanyProfile() {
               </ul>
             )}
           </Section>
+
+          {data.ratings && data.ratings.length > 0 && (
+            <Section title="Credit ratings">
+              <RatingHistory ratings={data.ratings} />
+              <p className="text-[11px] text-slate-500 mt-2">From the rating letters the company filed. Read by rules; “AI-read” rows by a model, kept only when the rating appears word for word in the letter.</p>
+            </Section>
+          )}
 
           <Section title="Fundamentals">
             <MetricsGrid m={data.metrics} />

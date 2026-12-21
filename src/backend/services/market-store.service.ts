@@ -1,4 +1,5 @@
 import type { InStatement } from '@libsql/client';
+import { reactionLabel, type RatingActionType } from '../utils/credit-rating';
 import { db } from './turso.service';
 import type { DailyBar } from './nse.service';
 import { toneEvents, promiseEvents, type ToneInput, type PromiseInput, type TranscriptEvent } from '../utils/transcript-events';
@@ -77,6 +78,7 @@ export async function getPriceBars(ticker: string, fromIso: string): Promise<Dai
 
 // tone, promises (2026-12-20): transcript-level events, see utils/transcript-events.ts
 export type EventType = 'filing' | 'red_flag' | 'signal' | 'fda' | 'tone' | 'promises';
+export type EventType = 'filing' | 'red_flag' | 'signal' | 'fda' | 'rating';
 
 export interface MarketEvent {
   type:     EventType;
@@ -84,7 +86,7 @@ export interface MarketEvent {
   ticker:   string;
   date:     string;          // YYYY-MM-DD the event became public
   minutes:  number | null;   // IST time of day, null when unknown
-  label:    string;          // filing importance, red flag severity, signal type:direction
+  label:    string;          // filing importance, red flag severity, signal type:direction, rating action
   category: string;          // filing category, red flag type, insider category
 }
 
@@ -98,6 +100,7 @@ function splitTimestamp(ts: unknown): { date: string; minutes: number | null } |
 export async function listEventsNeedingReaction(sinceIso: string): Promise<MarketEvent[]> {
   const done = `SELECT event_id FROM price_reactions WHERE event_type = ? AND complete = 1`;
   const [filings, flags, signals, fda, toneRows, promiseRows, transcriptDone] = await Promise.all([
+  const [filings, flags, signals, fda, ratings] = await Promise.all([
     db().execute({
       sql: `SELECT id, ticker, filing_date, filed_at, importance, filing_cat FROM daily_filings
             WHERE filing_date >= ? AND id NOT IN (${done})`,
@@ -136,6 +139,15 @@ export async function listEventsNeedingReaction(sinceIso: string): Promise<Marke
     }),
     db().execute(`SELECT event_type, event_id FROM price_reactions
                   WHERE event_type IN ('tone', 'promises') AND complete = 1`),
+    // 2026-12-20: one event per rating filing, its most telling action (a downgrade before an
+    // upgrade, either before a reaffirmation), so a letter rating five facilities counts once
+    db().execute({
+      sql: `SELECT cr.id, cr.ticker, cr.rated_at, cr.action, cr.direction, cr.agency FROM credit_ratings cr
+            WHERE cr.rated_at >= ? AND cr.id NOT IN (${done})
+              AND cr.id = (SELECT c2.id FROM credit_ratings c2 WHERE c2.filing_id = cr.filing_id
+                           ORDER BY ABS(c2.direction) DESC, c2.direction, c2.id LIMIT 1)`,
+      args: [sinceIso, 'rating'],
+    }).catch(() => ({ rows: [] as Array<Record<string, unknown>> })),   // table absent before db:init
   ]);
 
   const events: MarketEvent[] = [];
@@ -187,6 +199,14 @@ export async function listEventsNeedingReaction(sinceIso: string): Promise<Marke
     ticker: String(r.ticker), quarter: String(r.quarter), filedAt: String(r.transcript_filed_at),
     status: r.status as PromiseInput['status'],
   }))));
+  for (const r of ratings.rows) {
+    const ts = splitTimestamp(r.rated_at);
+    if (!ts) continue;
+    events.push({
+      type: 'rating', id: Number(r.id), ticker: String(r.ticker), date: ts.date, minutes: ts.minutes,
+      label: reactionLabel(String(r.action) as RatingActionType, Number(r.direction)), category: String(r.agency ?? ''),
+    });
+  }
   return events;
 }
 

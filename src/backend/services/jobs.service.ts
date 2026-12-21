@@ -16,6 +16,7 @@ import { runScans } from './scans.service';
 import { refreshOverviews } from './overview.service';
 import { runDeepQueue, runBackfill } from './coverage.service';
 import { buildViews } from './market-views.service';
+import { buildPeerViews } from './peers.service';
 import { snapshot, diff, formatStep, type StepCost } from './usage.service';
 
 async function send(html: string | null) {
@@ -162,6 +163,11 @@ export function runDailyJobs(targetDate?: string): Promise<DailyJobsResult> {
     await step('views', 'market page, relative performance, results tracker', async () => {
       const v = await buildViews();
       console.log(`[jobs] views: ${v.stocks} stocks, ${v.results} results this season`);
+    });
+    // 2026-12-20: peer tables per sector (filed numbers, management score, promises, red flags)
+    await step('peers', 'peer comparison by sector', async () => {
+      const p = await buildPeerViews();
+      console.log(`[jobs] peers: ${p.companies} companies in ${p.sectors} sectors`);
     });
 
     // History for companies added since the last run (bounded, resumable; deep and covered first)

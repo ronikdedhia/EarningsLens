@@ -164,7 +164,8 @@ export function mostMatched(members: Array<{ scan: string; ticker: string }>, co
 
 // ── Cache ────────────────────────────────────────────────────────────────────
 
-export type ViewName = 'market' | 'relative' | 'results' | 'most_matched';
+// peers:<sector> (2026-12-20): one peer table per sector, peers.service.ts
+export type ViewName = 'market' | 'relative' | 'results' | 'most_matched' | `peers:${string}`;
 
 export async function saveView(name: ViewName, content: unknown): Promise<void> {
   await db().execute({

@@ -188,6 +188,7 @@ One page per company (2026-12-14):
 - **Business overview and growth catalysts** — written by the main Groq model from the latest earnings call (prepared remarks first, up to `OVERVIEW_MAX_WINDOWS` parts), the filed results, the computed fundamentals and the last 120 days of important filings. The previous page is fed back in, so each catalyst is marked new, continuing, changed or dropped. Rebuilt by the 16:00 job after a new call is ingested (`OVERVIEW_PER_DAY`, default 2), with a Telegram note listing the catalysts; **Rebuild** on the page does it now. Quotes are kept so figures can be checked.
 - **Forensic checks** — fixed accounting rules on what the company files, next to the transcript-based red flags: operating cash flow vs profit, receivable and inventory days vs a year earlier, other income as a share of profit, recurring "exceptional" items, cash and borrowings held together, a debt jump, share-count dilution, goodwill vs equity, promoter pledge, promoter stake falling, auditor resignation. Balance sheet and cash flow come from the Q2/Q4 results XBRL (`quarterly_financials.statements`). Working-capital and cash/debt checks are skipped for lenders and insurers. Not covered: contingent liabilities and related-party transactions (annual report notes only). New or worse Medium/High flags go to Telegram.
 - **Fundamentals** — quarter and TTM growth, TTM EBITDA margin change, ROCE (TTM EBIT ÷ equity + debt), debt/equity and its change, CWIP ÷ fixed assets, and price vs its 50/200-day averages and 52-week high. Never mixes standalone and consolidated figures.
+- **Peers** (2026-12-20) — the company next to the other tracked companies in its sector: TTM revenue, revenue and PAT growth, TTM EBITDA margin and its change, ROCE, debt/equity (all from the results XBRL), plus the latest management score, the share of resolved promises delivered (partial counts half) and Medium/High red flags in the latest analysed call. Rank within the sector on each, and the sector median. Lenders and insurers skip margin, ROCE and debt/equity. No prices are used. Built by the 16:00 job (`peers` step, one `views_cache` row per sector).
 - **Scans** the company is in.
 
 ### Scans `/scans` ✦ NEW
@@ -323,7 +324,7 @@ NSE blocks Render's servers (HTTP 403 since 2026-11-18), so the NSE jobs run on 
 
 | Time (IST) | Job | What it does |
 |------------|-----|--------------|
-| Daily 16:00 | `daily` | Filings, signals, results, FDA, orders, shareholding, prices (all market-wide), analysis catch-up, price reactions, forensic checks, scans, views, history for new companies (10 min), deep queue, company overviews |
+| Daily 16:00 | `daily` | Filings, signals, results, FDA, orders, shareholding, prices (all market-wide), analysis catch-up, price reactions, forensic checks, scans, views, peers, history for new companies (10 min), deep queue, company overviews |
 | Saturday 09:00 | `weekly` | Saturday digest; Qdrant upkeep |
 | On demand | `coverage` | Adds companies (`-f seed="nifty500:listed nifty50:deep"`, or `all:listed` for every NSE equity) and loads their history for up to 40 min. Re-run until `/coverage` shows nothing left to load. `gh workflow run jobs.yml -f job=coverage -f seed="…"` |
 | Once | `backfill-checks` | `db:init`, then re-reads every results XBRL (balance sheet + cash flow), 8 quarters of shareholding, announcement tags on stored filings, and a silent first forensic/scan run. `gh workflow run jobs.yml -f job=backfill-checks` |
@@ -554,6 +555,7 @@ npm run typecheck        # Typecheck backend and frontend
 | GET | `/api/market/calendar` | Results board meetings, next 45 days |
 | POST | `/api/market/briefs/run` | Send results-day briefs (QStash-verified) |
 | GET | `/api/company/profile?ticker=` | Overview, forensic checks, fundamentals and scans for one company |
+| GET | `/api/company/peers?ticker=` | The company's sector peers, ranks and medians (built daily) |
 | GET | `/api/company/scans` | Every scan, its rule and its members |
 | GET | `/api/company/forensic` | Stored forensic flags across companies |
 | POST | `/api/company/overview/refresh` | Rebuild one company's overview now (Groq) |

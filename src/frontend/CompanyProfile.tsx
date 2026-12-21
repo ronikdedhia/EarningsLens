@@ -3,6 +3,7 @@
 import { useState, useEffect, useCallback } from 'react';
 import { apiFetch } from '@/frontend/api';
 import { useCompanyTickers } from './hooks/useCompanyTickers';
+import PeerTable from './PeerTable';
 
 // 2026-12-14: one page per company: business overview and growth catalysts (LLM, from the
 // latest call), forensic accounting checks and fundamentals (from the filed numbers), and the
@@ -259,6 +260,9 @@ export default function CompanyProfile() {
             <MetricsGrid m={data.metrics} />
           </Section>
 
+          <Section title={`Peers${data.company.sector ? ` in ${data.company.sector}` : ''}`}>
+            <PeerTable ticker={data.company.ticker} />
+          </Section>
           <Section title="Scans">
             {data.scans.matches.length ? (
               <ul className="space-y-1 text-xs">

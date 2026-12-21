@@ -156,6 +156,7 @@ POST /api/ingest
 - Finds transcript PDFs on NSE first (exact filing time), then Screener.in, then the BSE API
 - Optional LlamaParse for PDF extraction (falls back to `pdf-parse`)
 - Free accounts: 2 companies max (tracked in `user_companies`)
+- **Alerts** panel: switch on email alerts and edit your companies (see below)
 - Email notification on discovery + ingestion
 
 ### Daily Filings `/daily-feed` ✦ NEW
@@ -231,6 +232,15 @@ Each stock and sector against the Nifty 500 over 1 week, 1 month, 3 months, 6 mo
 ### Most Scan Matched ✦ NEW
 The first tab of `/scans`: companies sorted by how many scans they're in, with the scans named.
 
+### Email alerts for your companies ✦ NEW
+Every signed-in user can get an email about their own companies (2026-12-20). The Alerts panel on Coverage (`/pipeline`) switches email on or off, picks daily or weekly, and adds or removes companies.
+- **Opt-in twice:** nothing is sent unless the server has `USER_ALERTS=1` (default off) **and** the user switched email on. The address is the user's verified primary email, read from Clerk on the server when they switch it on (never from the request), and cleared when they switch it off.
+- **Your companies** are your `user_companies` rows, the same list the free-tier limit counts: companies you added in Coverage, plus companies already in coverage that you add in the panel. Free accounts: 2 (402 at the limit, as in Coverage). Removing one frees the slot.
+- **What's in it**, new since your last email: results (revenue, EBITDA, PAT with YoY/QoQ, as in the Telegram results message), Medium/High red flags, Medium/High forensic flags, filings of importance 4+ with their summary, shareholding changes, and promises judged missed. Only what the companies filed and EarningsLens's analysis of it: no prices, valuations, P/E or price reactions (exchange data; showing it to third parties is an open licensing question).
+- **When:** the last step of the 16:00 daily job, at most one email per user per day or week, none when nothing is new, at most `USER_ALERTS_PER_RUN` (200) a run, one at a time. `last_sent_at` moves only when Brevo accepts the email; failures go to Telegram like other steps.
+- **Unsubscribe:** every email says why it was sent and has an unsubscribe link (`BACKEND_PUBLIC_URL/api/alerts/unsubscribe?token=…`, also sent as a `List-Unsubscribe` header). The token is 32 random bytes; the page looks the same whether or not it matched. Without `BACKEND_PUBLIC_URL` nothing is sent.
+- Code: `services/user-alerts-digest.ts` (the email, pure, `tests/user-alerts.test.ts`), `services/user-alerts.service.ts` (data and sending), `routes/alerts.route.ts`, `frontend/AlertsPanel.tsx`.
+
 ### Saturday digest ✦ NEW
 09:00 IST every Saturday, one Telegram message: the week's results (watched companies in full, the best and worst 3 of the rest by profit growth), scan entries and exits, new Medium/High forensic flags, holdings changes, and the coverage counts. The same job keeps the transcript store inside the free Qdrant cluster (8-bit vectors in memory, 8 quarters per company).
 
@@ -299,7 +309,8 @@ Also: `query_log` collection — every RAG query as a vector for semantic dedup.
 **`red_flags`** — flag type, severity, verbatim evidence per ticker + quarter  
 **`sector_narratives`** — cached sector theme analysis per sector + quarter  
 **`users`** — Clerk user ID + is_premium flag  
-**`user_companies`** — per-user company tracking for free-tier limit  
+**`user_companies`** — each user's companies: the free-tier limit and the alert emails  
+**`user_alert_prefs`** — per-user alert emails: on/off (default off), daily/weekly, Clerk email, last sent, unsubscribe token  
 **`daily_filings`** — scraped NSE/BSE announcements: title, category, importance score, AI insights, filing time, dedup'd by PDF URL  
 **`price_history`** — daily close and NSE-adjusted previous close per ticker (and `NIFTY 50`)  
 **`price_reactions`** — 1/5/20-session stock and NIFTY returns after each filing, red flag, signal and FDA event  
@@ -309,6 +320,7 @@ Also: `query_log` collection — every RAG query as a vector for semantic dedup.
 **`company_overviews`** — LLM business overview and growth catalysts per company, with the call quarter it came from  
 **`scan_history`** — scan entries and exits over time (the Saturday digest)  
 **`views_cache`** — Market, Relative Performance, Results Tracker and Most Scan Matched, built by the daily job  
+`guidance_promises.resolved_at` and `shareholding.created_at` are set by triggers (`scripts/init-db.ts`) and tell the alert emails what's new  
 `companies` also holds `tier`, `watch`, `backfilled_at` (history loaded), `deep_checked_at`, `scanned_at`, `forensic_at`; `quarter_index.pruned_at` marks transcripts removed from Qdrant  
 **`board_meetings`** — NSE board meetings; `brief_sent_at` marks the results-day brief  
 **`market_signals`** — insider trades, SAST, pledge snapshots, bulk/block deals  
@@ -328,6 +340,7 @@ Powered by **Clerk** (`@clerk/nextjs` v5).
 - All other routes — inline Clerk sign-in component (no redirect)
 - `/c/<ticker>` — public company pages, when turned on (see [Public company pages](#public-company-pages-cticker-off-by-default))
 - Backend — every `/api` route requires a Clerk session token (`Authorization: Bearer`, attached by `src/frontend/api.ts`), except the read-only routes the public overview uses (`GET /api/companies`, `GET /api/insights/:ticker`, `GET /api/sentiment`), the public company page routes (`GET /api/public/companies`, `GET /api/public/company/:ticker`, 404 unless `PUBLIC_PAGES=1`) and the QStash-signed schedule/worker routes. See `src/backend/middleware/auth.ts`.
+- Backend — every `/api` route requires a Clerk session token (`Authorization: Bearer`, attached by `src/frontend/api.ts`), except the read-only routes the public overview uses (`GET /api/companies`, `GET /api/insights/:ticker`, `GET /api/sentiment`), the alert emails' unsubscribe link (`GET /api/alerts/unsubscribe`, authorised by its token) and the QStash-signed schedule/worker routes. See `src/backend/middleware/auth.ts`.
 - Free users — 2 company limit in Coverage (enforced at API level, 402 response; the user id comes from the verified token)
 - Premium users — `is_premium = 1` in `users` table (Stripe integration pending)
 
@@ -339,6 +352,8 @@ Powered by **Clerk** (`@clerk/nextjs` v5).
 
 **Email via Brevo** (`NOTIFICATION_EMAIL`): transcript discovery and ingestion, generated insights, and a copy of each research question. The weekly newsletter goes to `BREVO_TO_EMAIL`. `BREVO_FROM_EMAIL` must be a sender verified in your Brevo account.
 
+**User alert emails** (`USER_ALERTS=1`, off by default): to each user who switched them on, about their own companies. See [Email alerts for your companies](#email-alerts-for-your-companies--new).
+
 ---
 
 ## Scheduled jobs
@@ -348,6 +363,8 @@ NSE blocks Render's servers (HTTP 403 since 2026-11-18), so the NSE jobs run on 
 | Time (IST) | Job | What it does |
 |------------|-----|--------------|
 | Daily 16:00 | `daily` | Filings, signals, results, FDA, orders, shareholding, prices (all market-wide), analysis catch-up, price reactions, forensic checks, scans, views, peers, history for new companies (10 min), deep queue, company overviews |
+| Daily 16:00 | `daily` | Filings, signals, results, FDA, orders, shareholding, prices (all market-wide), analysis catch-up, price reactions, forensic checks, scans, views, history for new companies (10 min), deep queue, company overviews, user alert emails |
+| Daily 16:00, last step | `daily` → `user-alerts` | Alert emails to users who switched them on, about their companies (only with `USER_ALERTS=1`; at most `USER_ALERTS_PER_RUN`) |
 | Saturday 09:00 | `weekly` | Saturday digest; Qdrant upkeep |
 | On demand | `coverage` | Adds companies (`-f seed="nifty500:listed nifty50:deep"`, or `all:listed` for every NSE equity) and loads their history for up to 40 min. Re-run until `/coverage` shows nothing left to load. `gh workflow run jobs.yml -f job=coverage -f seed="…"` |
 | Once | `backfill-checks` | `db:init`, then re-reads every results XBRL (balance sheet + cash flow), 8 quarters of shareholding, announcement tags on stored filings, and a silent first forensic/scan run. `gh workflow run jobs.yml -f job=backfill-checks` |
@@ -464,13 +481,15 @@ npm run dev
 | `BREVO_FROM_EMAIL` | — | Sender address, verified in Brevo |
 | `BREVO_FROM_NAME` | `EarningsLens` | Sender display name |
 | `NOTIFICATION_EMAIL` | — | Recipient of alert emails |
+| `USER_ALERTS` | — | Set `1` to send alert emails to users who switched them on (daily job, last step). Off by default |
+| `USER_ALERTS_PER_RUN` | `200` | Max user alert emails per daily run |
 | `BREVO_TO_EMAIL` | — | Recipient of the weekly newsletter |
 | `SENTRY_DSN` | — | Sentry DSN for backend error tracking |
 | `NEXT_PUBLIC_SENTRY_DSN` | — | Sentry DSN for frontend error tracking |
 | `QSTASH_TOKEN` | — | Upstash QStash token — enables async ingestion queue. Without it, ingestion runs synchronously. |
 | `QSTASH_CURRENT_SIGNING_KEY` | — | QStash signing key (worker verification) |
 | `QSTASH_NEXT_SIGNING_KEY` | — | QStash next signing key |
-| `BACKEND_PUBLIC_URL` | — | Public URL of Express backend — required for QStash to deliver jobs in production |
+| `BACKEND_PUBLIC_URL` | — | Public URL of Express backend — required for QStash to deliver jobs in production, and the base of the unsubscribe link in user alert emails (none are sent without it) |
 
 ### Infrastructure
 
@@ -478,7 +497,7 @@ npm run dev
 |----------|---------|-------------|
 | `NEXT_PUBLIC_API_URL` | `http://localhost:3001` | Backend URL (used by Next.js frontend) |
 | `BACKEND_PORT` | `3001` | Express port (Render sets `PORT` automatically) |
-| `FRONTEND_URL` | `http://localhost:8000` | CORS origin for Express — dev frontend runs on `:8000` |
+| `FRONTEND_URL` | `http://localhost:8000` | CORS origin for Express — dev frontend runs on `:8000`. User alert emails link to `FRONTEND_URL/pipeline` to change settings |
 
 ---
 
@@ -599,5 +618,11 @@ npm run eval:label       # Sample stored red flags/promises to label: -- --task 
 | GET | `/api/views/coverage` | Company counts by tier |
 | GET | `/api/companies?scope=all` | Every tracked company with tier and watch (the default lists deep coverage with transcript status) |
 | POST | `/api/telegram/webhook` | Telegram bot updates (secret-token header) |
+| GET | `/api/alerts/prefs` | Your alert settings: `emailEnabled`, `frequency`, `email`, `lastSentAt` |
+| PUT | `/api/alerts/prefs` | `{ emailEnabled?, frequency?: "daily" \| "weekly" }`; switching on reads your email from Clerk |
+| GET | `/api/alerts/watchlist` | Your companies and the free-tier limit (`null` for premium) |
+| POST | `/api/alerts/watchlist` | `{ ticker }`: add a company already in coverage (402 at the free-tier limit, 404 if not in coverage) |
+| DELETE | `/api/alerts/watchlist/:ticker` | Remove one of your companies |
+| GET | `/api/alerts/unsubscribe?token=` | Public: turns alert emails off for the token; same page whether or not it matched |
 | GET | `/health` | Backend health check |
 | GET | `/version` | Running commit, models, bot status, last job runs |

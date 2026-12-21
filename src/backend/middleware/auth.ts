@@ -12,6 +12,9 @@ const PUBLIC_GET: RegExp[] = [
   // Exactly these two paths: the allowlisted page data and the list of tickers that have one.
   /^\/public\/companies$/,
   /^\/public\/company\/[^/]+$/,
+  // 2026-12-20: the unsubscribe link in user alert emails (the token is the credential).
+  // Only this path: the rest of /alerts is per user.
+  /^\/alerts\/unsubscribe$/,
   // The Scorecard's numbers and calendar are exchange data, but keep them behind
   // sign-in like the other research pages.
 ];

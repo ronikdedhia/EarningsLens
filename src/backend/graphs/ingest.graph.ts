@@ -3,8 +3,9 @@ import { RecursiveCharacterTextSplitter } from '@langchain/textsplitters';
 import { embedBatch } from '../services/embedding.service';
 import { upsertChunks, ensureCollection, deleteQuarterChunks, type ChunkPayload } from '../services/qdrant.service';
 import { scoreBatch } from '../services/sentiment.service';
-import { isQuarterIngested, markIngested, saveSentimentScore } from '../services/turso.service';
+import { getTranscriptStatus, clearProvisionalQuarter, markIngested, saveSentimentScore } from '../services/turso.service';
 import { parseSpeakers } from '../utils/speaker-parser';
+import { audioTurns, transcriptPlan, type TranscriptKind } from '../utils/audio-call';
 import { sendEmail, ingestionEmail } from '../services/email.service';
 import { extractPromisesForQuarter, resolvePromisesForQuarter } from '../services/promises.service';
 import { scanAndSaveRedFlags } from '../services/redflags.service';
@@ -35,8 +36,10 @@ const IngestAnnotation = Annotation.Root({
   publishedAt: Annotation<string>,
   source:      Annotation<string>,
   transcript:  Annotation<string>,
+  kind:        Annotation<TranscriptKind>,   // 2026-12-21: 'audio' = provisional, from the call recording
   // intermediate
   skipped: Annotation<boolean>,
+  replace: Annotation<boolean>,
   points:  Annotation<UpsertPoint[]>,
   turns:   Annotation<number>,
   // output
@@ -45,17 +48,28 @@ const IngestAnnotation = Annotation.Root({
 
 // ── Nodes ─────────────────────────────────────────────────────────────────────
 
+// 2026-12-21: the official written transcript replaces a provisional one from the call audio;
+// anything else already ingested is skipped as before (utils/audio-call.ts transcriptPlan).
 async function checkIngestedNode(state: typeof IngestAnnotation.State) {
   const t = state.ticker.toUpperCase();
-  const alreadyDone = await isQuarterIngested(t, state.quarter);
-  return { skipped: alreadyDone };
+  const plan = transcriptPlan(await getTranscriptStatus(t, state.quarter), state.kind ?? 'written');
+  return { skipped: plan === 'skip', replace: plan === 'replace' };
+}
+
+async function clearProvisionalNode(state: typeof IngestAnnotation.State) {
+  const t = state.ticker.toUpperCase();
+  console.log(`[ingest] ${t} ${state.quarter}: official transcript replaces the one from the call audio`);
+  await clearProvisionalQuarter(t, state.quarter);   // vectors go in processTranscriptNode (deleteQuarterChunks)
+  return {};
 }
 
 async function processTranscriptNode(state: typeof IngestAnnotation.State) {
   const { ticker: raw, quarter, fiscalYear, publishedAt, source, transcript } = state;
+  const kind: TranscriptKind = state.kind ?? 'written';
   const t = raw.toUpperCase();
 
-  const speakerTurns = parseSpeakers(transcript);
+  // Audio transcripts have no speaker labels: one "Other" speaker, split at the Q&A cue
+  const speakerTurns = kind === 'audio' ? audioTurns(transcript) : parseSpeakers(transcript);
 
   // Flatten to chunks first so embedding and sentiment run in a few batched
   // calls instead of one burst of calls per speaker turn.
@@ -63,7 +77,7 @@ async function processTranscriptNode(state: typeof IngestAnnotation.State) {
   let section: 'prepared' | 'qa' = 'prepared';
   for (let turnIdx = 0; turnIdx < speakerTurns.length; turnIdx++) {
     const turn = speakerTurns[turnIdx];
-    if (turn.role === 'Analyst') section = 'qa';
+    if (turn.role === 'Analyst' || turn.section === 'qa') section = 'qa';
     for (const text of await splitter.splitText(turn.content)) {
       items.push({ turnIdx, text, section });
     }
@@ -94,6 +108,7 @@ async function processTranscriptNode(state: typeof IngestAnnotation.State) {
         publishedAt: publishedAt ?? '',
         chunkIndex:  i,
         section:     item.section,
+        ...(kind === 'audio' ? { transcriptKind: 'audio' as const } : {}),
       } satisfies ChunkPayload,
     };
   });
@@ -113,7 +128,7 @@ async function processTranscriptNode(state: typeof IngestAnnotation.State) {
   }
 
   await upsertChunks(points);
-  await Promise.all([markIngested(t, quarter), ...sentimentWrites]);
+  await Promise.all([markIngested(t, quarter, kind), ...sentimentWrites]);
 
   // Background analysis. Extraction runs before resolution so this quarter's own
   // promises are never resolved against itself.
@@ -133,7 +148,7 @@ async function processTranscriptNode(state: typeof IngestAnnotation.State) {
     turns:  speakerTurns.length,
     points,
     result: {
-      message: `${t} ${state.quarter}: ${speakerTurns.length} speaker turns, ${points.length} chunks ingested`,
+      message: `${t} ${state.quarter}: ${speakerTurns.length} speaker turns, ${points.length} chunks ingested${kind === 'audio' ? ' (from the call audio)' : ''}`,
       turns:   speakerTurns.length,
       chunks:  points.length,
     },
@@ -155,11 +170,13 @@ const workflow = new StateGraph(IngestAnnotation)
   .addNode('check',    checkIngestedNode)
   .addNode('process',  processTranscriptNode)
   .addNode('skip',     alreadyIngestedNode)
+  .addNode('clear',    clearProvisionalNode)
   .addEdge(START, 'check')
   .addConditionalEdges('check',
-    state => state.skipped ? 'skip' : 'process',
-    { skip: 'skip', process: 'process' }
+    state => state.skipped ? 'skip' : state.replace ? 'clear' : 'process',
+    { skip: 'skip', clear: 'clear', process: 'process' }
   )
+  .addEdge('clear',   'process')
   .addEdge('process', END)
   .addEdge('skip',    END);
 

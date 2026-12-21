@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useCallback } from 'react';
 import { apiFetch } from '@/frontend/api';
+import AudioBadge from '@/frontend/AudioBadge';
 
 const API = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:3001';
 
@@ -18,6 +19,7 @@ interface GuidancePromise {
   status: 'pending' | 'delivered' | 'partial' | 'missed';
   resolutionNote: string;
   resolvedInQuarter: string;
+  fromAudio?: boolean;
   createdAt: string;
 }
 
@@ -87,6 +89,7 @@ function PromiseCard({ p, expanded, onToggle }: {
           <span className="text-[11px]" style={{ color: 'rgba(255,255,255,0.35)' }}>
             {p.quarterPromised}
           </span>
+          {p.fromAudio && <AudioBadge />}
           {p.speaker && (
             <span className="text-[11px]" style={{ color: 'rgba(255,255,255,0.35)' }}>
               · {p.speaker}

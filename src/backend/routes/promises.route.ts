@@ -1,5 +1,5 @@
 import { Router, Request, Response } from 'express';
-import { getPromises } from '../services/turso.service';
+import { getPromises, audioQuarterKeys } from '../services/turso.service';
 import { extractPromisesForQuarter, resolvePromisesForQuarter } from '../services/promises.service';
 
 const router = Router();
@@ -9,8 +9,9 @@ router.get('/', async (req: Request, res: Response) => {
   const { ticker, quarter } = req.query as { ticker?: string; quarter?: string };
   if (!ticker) return res.status(400).json({ error: 'ticker required' });
 
-  const rows = await getPromises(ticker.toUpperCase(), quarter);
-  return res.json({ promises: rows });
+  const [rows, audio] = await Promise.all([getPromises(ticker.toUpperCase(), quarter), audioQuarterKeys(ticker.toUpperCase())]);
+  // 2026-12-21: fromAudio = made in a call known so far only from its audio recording
+  return res.json({ promises: rows.map(p => ({ ...p, fromAudio: audio.has(`${p.ticker} ${p.quarterPromised}`) })) });
 });
 
 // POST /api/promises/extract  { ticker, quarter }

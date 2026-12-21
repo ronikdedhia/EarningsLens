@@ -8,9 +8,10 @@ export interface Usage {
   nseArchive:  number;
   llmCalls:    { main: number; fast: number };
   llmTokens:   { main: number; fast: number };
+  audioSeconds?: number;   // 2026-12-21: seconds of call audio sent to Groq Whisper
 }
 
-const counters: Usage = { nseApi: 0, nseArchive: 0, llmCalls: { main: 0, fast: 0 }, llmTokens: { main: 0, fast: 0 } };
+const counters: Usage = { nseApi: 0, nseArchive: 0, llmCalls: { main: 0, fast: 0 }, llmTokens: { main: 0, fast: 0 }, audioSeconds: 0 };
 
 export function countNse(kind: 'api' | 'archive'): void {
   if (kind === 'api') counters.nseApi++;
@@ -20,6 +21,11 @@ export function countNse(kind: 'api' | 'archive'): void {
 export function countLlm(tier: 'main' | 'fast', tokens: number): void {
   counters.llmCalls[tier]++;
   counters.llmTokens[tier] += Math.max(0, Math.round(tokens || 0));
+}
+
+/** Groq bills Whisper by audio length (and its free tier caps audio seconds per hour and day). */
+export function countAudio(seconds: number): void {
+  counters.audioSeconds = (counters.audioSeconds ?? 0) + Math.max(0, seconds || 0);
 }
 
 export function snapshot(): Usage {
@@ -32,6 +38,7 @@ export function diff(before: Usage, after: Usage = snapshot()): Usage {
     nseArchive: after.nseArchive - before.nseArchive,
     llmCalls:   { main: after.llmCalls.main - before.llmCalls.main, fast: after.llmCalls.fast - before.llmCalls.fast },
     llmTokens:  { main: after.llmTokens.main - before.llmTokens.main, fast: after.llmTokens.fast - before.llmTokens.fast },
+    ...((after.audioSeconds ?? 0) - (before.audioSeconds ?? 0) ? { audioSeconds: (after.audioSeconds ?? 0) - (before.audioSeconds ?? 0) } : {}),
   };
 }
 
@@ -57,5 +64,6 @@ export function formatStep(s: StepCost): string {
   return `${s.step} ${Math.round(s.seconds)}s` +
     (u.nseApi || u.nseArchive ? ` nse ${u.nseApi}+${u.nseArchive}` : '') +
     (llm ? ` llm ${llm}/${tok(u.llmTokens.main + u.llmTokens.fast)}` : '') +
+    (u.audioSeconds ? ` audio ${Math.round(u.audioSeconds / 60)}min` : '') +
     (s.companies != null ? ` (${s.companies} co)` : '');
 }

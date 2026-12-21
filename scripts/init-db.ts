@@ -349,6 +349,25 @@ const CREATE_TABLES = [
     sources      TEXT NOT NULL DEFAULT '[]',
     generated_at TEXT NOT NULL DEFAULT (datetime('now'))
   )`,
+
+  // 2026-12-21: earnings-call audio recordings found in daily_filings and their transcription
+  // (audio-transcripts.service.ts). One row per announcement; transcript is kept so a quarter whose
+  // ingestion failed (e.g. Groq's daily cap) is retried without paying for Whisper again.
+  `CREATE TABLE IF NOT EXISTS audio_calls (
+    filing_url    TEXT PRIMARY KEY,            -- daily_filings.pdf_url of the announcement
+    ticker        TEXT NOT NULL,
+    quarter       TEXT NOT NULL DEFAULT '',
+    filing_date   TEXT NOT NULL,
+    audio_url     TEXT NOT NULL DEFAULT '',
+    status        TEXT NOT NULL DEFAULT 'failed',   -- done | failed | skipped
+    detail        TEXT NOT NULL DEFAULT '',
+    tries         INTEGER NOT NULL DEFAULT 0,
+    audio_seconds REAL,
+    transcript    TEXT,
+    attempted_on  TEXT,                        -- IST date of the last download/transcription attempt
+    created_at    TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at    TEXT NOT NULL DEFAULT (datetime('now'))
+  )`,
 ];
 
 // ── Migrations: add columns to existing tables ───────────────────────────────
@@ -386,6 +405,8 @@ const ADD_COLUMNS = [
   `ALTER TABLE quarter_index ADD COLUMN pruned_at TEXT`,
   // failed history loads; after 3 the company is marked loaded so it stops blocking the queue
   `ALTER TABLE companies ADD COLUMN backfill_tries INTEGER NOT NULL DEFAULT 0`,
+  // 2026-12-21: 'audio' = provisional transcript from the call recording, replaced by the written one
+  `ALTER TABLE quarter_index ADD COLUMN transcript_kind TEXT NOT NULL DEFAULT 'written'`,
 ];
 
 // price_reactions was first created with CHECK (event_type IN ('filing','red_flag','signal')).
@@ -437,6 +458,7 @@ const CREATE_INDEXES = [
   `CREATE INDEX IF NOT EXISTS idx_prices_date        ON price_history (trade_date)`,
   `CREATE INDEX IF NOT EXISTS idx_scan_history_at    ON scan_history (at)`,
   `CREATE INDEX IF NOT EXISTS idx_financials_period  ON quarterly_financials (period_end)`,
+  `CREATE INDEX IF NOT EXISTS idx_audio_calls_day    ON audio_calls (attempted_on)`,
 ];
 
 // ── Seed companies ────────────────────────────────────────────────────────────

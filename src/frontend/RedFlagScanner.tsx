@@ -2,6 +2,7 @@
 
 import { useState, useCallback } from 'react';
 import { apiFetch } from '@/frontend/api';
+import AudioBadge from '@/frontend/AudioBadge';
 
 const API = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:3001';
 
@@ -13,6 +14,7 @@ interface RedFlag {
   severity: 'Low' | 'Medium' | 'High';
   evidence: string;
   detectedAt: string;
+  fromAudio?: boolean;
 }
 
 const FLAG_LABELS: Record<string, string> = {
@@ -74,6 +76,7 @@ function FlagCard({ flag }: { flag: RedFlag }) {
           <span className="text-[11px]" style={{ color: 'rgba(255,255,255,0.35)' }}>
             {flag.quarter}
           </span>
+          {flag.fromAudio && <AudioBadge />}
         </div>
         <SeverityBadge s={flag.severity} />
       </div>
@@ -107,6 +110,7 @@ function FeedCard({ flag }: { flag: RedFlag }) {
         <div className="flex items-center gap-2 flex-wrap mb-0.5">
           <span className="text-sm font-semibold font-mono" style={{ color: '#f59e0b' }}>{flag.ticker}</span>
           <span className="text-[11px]" style={{ color: 'rgba(255,255,255,0.4)' }}>{flag.quarter}</span>
+          {flag.fromAudio && <AudioBadge />}
           <span className="text-[11px]" style={{ color: 'rgba(255,255,255,0.35)' }}>·</span>
           <span className="text-[11px]" style={{ color: 'rgba(255,255,255,0.5)' }}>
             {FLAG_LABELS[flag.flagType] ?? flag.flagType}

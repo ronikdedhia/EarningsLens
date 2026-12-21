@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { apiFetch } from '@/frontend/api';
+import AudioBadge from '@/frontend/AudioBadge';
 
 const API = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:3001';
 
@@ -11,6 +12,7 @@ interface QuarterStatus {
   pdfUrl: string;
   ingestedAt: string | null;
   status: 'ingested' | 'pending' | 'missing';
+  fromAudio?: boolean;
 }
 
 interface CompanyStatus {
@@ -226,6 +228,7 @@ function CompanyDrawer({
                   >
                     <span className="w-1.5 h-1.5 rounded-full" style={{ background: b.dot }} />
                     {q.quarter}
+                    {q.fromAudio && <AudioBadge />}
                   </span>
                 );
               })}

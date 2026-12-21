@@ -14,7 +14,7 @@ const MAX_HISTORY = 10;
 
 interface HistoryEntry { query: string; ticker?: string; quarters?: string; ts: number }
 
-export interface Citation { ticker: string; quarter: string; speaker: string; text: string; source: string }
+export interface Citation { ticker: string; quarter: string; speaker: string; text: string; source: string; fromAudio?: boolean }
 export interface SentimentPoint { quarter: string; label: string; score: number }
 
 interface QueryResult {

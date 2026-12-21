@@ -1,5 +1,5 @@
 import { Router, Request, Response } from 'express';
-import { listCompanies, listCompaniesWithStatus, getSystemStats, registerQuarter, isQuarterIngested, addCompany, getCompany, getUserCompanyCount, isUserPremium, trackUserCompany } from '../services/turso.service';
+import { listCompanies, listCompaniesWithStatus, getSystemStats, registerQuarter, getTranscriptStatus, addCompany, getCompany, getUserCompanyCount, isUserPremium, trackUserCompany } from '../services/turso.service';
 import { discoverPdfUrl } from '../services/concall-discovery.service';
 import { getCompanyInfoFromScreener, searchCompanies } from '../services/screener.service';
 import { getLastNQuarters } from '../utils/quarters';
@@ -21,7 +21,11 @@ export async function discoverAndIngestTicker(ticker: string, n: number): Promis
   const results: DiscoverResult[] = [];
 
   for (const q of quarters) {
-    if (await isQuarterIngested(ticker, q.quarter)) {
+    // 2026-12-21: a quarter ingested from the call audio is provisional: keep looking for the
+    // written transcript, which replaces it (ingest graph, utils/audio-call.ts transcriptPlan).
+    const stored = await getTranscriptStatus(ticker, q.quarter);
+    const fromAudio = !!stored?.ingested && stored.kind === 'audio';
+    if (stored?.ingested && !fromAudio) {
       results.push({ quarter: q.quarter, pdfUrl: null, status: 'already_ingested' });
       continue;
     }
@@ -35,7 +39,7 @@ export async function discoverAndIngestTicker(ticker: string, n: number): Promis
     }
 
     if (!found) {
-      results.push({ quarter: q.quarter, pdfUrl: null, status: 'not_found' });
+      results.push({ quarter: q.quarter, pdfUrl: null, status: fromAudio ? 'already_ingested (from audio; official transcript not filed yet)' : 'not_found' });
       continue;
     }
     const pdfUrl = found.pdfUrl;

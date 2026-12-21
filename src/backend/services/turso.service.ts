@@ -1,4 +1,5 @@
 import { createClient, type Client } from '@libsql/client';
+import { provisionalCleanupStatements, type TranscriptKind } from '../utils/audio-call';
 
 let _db: Client | null = null;
 
@@ -48,6 +49,7 @@ export interface QuarterStatus {
   pdfUrl: string;
   ingestedAt: string | null;
   status: 'ingested' | 'pending' | 'missing';
+  fromAudio?: boolean;   // 2026-12-21: provisional transcript from the call recording
 }
 
 export interface CompanyStatus extends Company {
@@ -163,7 +165,8 @@ export async function setBseCode(ticker: string, code: string): Promise<void> {
 export async function listCompaniesWithStatus(): Promise<CompanyStatus[]> {
   const { rows } = await db().execute(`
     SELECT c.ticker, c.name, c.sector, c.bse_code AS bseCode, c.tier, c.watch,
-           qi.quarter, qi.fiscal_year AS fiscalYear, qi.pdf_url AS pdfUrl, qi.ingested_at AS ingestedAt
+           qi.quarter, qi.fiscal_year AS fiscalYear, qi.pdf_url AS pdfUrl, qi.ingested_at AS ingestedAt,
+           qi.transcript_kind AS transcriptKind
     FROM companies c
     LEFT JOIN quarter_index qi ON c.ticker = qi.ticker
     ORDER BY c.ticker, qi.quarter DESC
@@ -192,6 +195,7 @@ export async function listCompaniesWithStatus(): Promise<CompanyStatus[]> {
         pdfUrl,
         ingestedAt,
         status: ingestedAt ? 'ingested' : pdfUrl ? 'pending' : 'missing',
+        ...(ingestedAt && row.transcriptKind === 'audio' ? { fromAudio: true } : {}),
       });
     }
   }
@@ -267,11 +271,57 @@ export async function registerQuarter(row: Omit<QuarterRow, 'ingestedAt'> & { tr
   });
 }
 
-export async function markIngested(ticker: string, quarter: string): Promise<void> {
+export async function markIngested(ticker: string, quarter: string, kind: TranscriptKind = 'written'): Promise<void> {
   await db().execute({
-    sql: 'UPDATE quarter_index SET ingested_at = ? WHERE ticker = ? AND quarter = ?',
-    args: [new Date().toISOString(), ticker, quarter],
+    sql: 'UPDATE quarter_index SET ingested_at = ?, transcript_kind = ? WHERE ticker = ? AND quarter = ?',
+    args: [new Date().toISOString(), kind, ticker, quarter],
   });
+}
+
+// ── Provisional transcripts from call audio (2026-12-21, utils/audio-call.ts) ──
+
+/** Whether the quarter is ingested and from which kind of transcript; null when there's no row. */
+export async function getTranscriptStatus(ticker: string, quarter: string): Promise<{ ingested: boolean; kind: TranscriptKind } | null> {
+  const { rows } = await db().execute({
+    sql: 'SELECT ingested_at, transcript_kind FROM quarter_index WHERE ticker = ? AND quarter = ?',
+    args: [ticker, quarter],
+  });
+  if (!rows.length) return null;
+  return { ingested: !!rows[0].ingested_at, kind: rows[0].transcript_kind === 'audio' ? 'audio' : 'written' };
+}
+
+/** Ingested from the official written transcript (a provisional audio one doesn't count). */
+export async function hasWrittenTranscript(ticker: string, quarter: string): Promise<boolean> {
+  const s = await getTranscriptStatus(ticker, quarter);
+  return !!s?.ingested && s.kind === 'written';
+}
+
+/**
+ * Row for a quarter about to be ingested from audio. pdf_url stays empty so bulk-ingest never tries
+ * to read the recording as a PDF; source holds the recording URL. An existing row is left alone.
+ */
+export async function registerAudioQuarter(row: { ticker: string; quarter: string; fiscalYear: number; publishedAt: string; audioUrl: string }): Promise<void> {
+  await db().execute({
+    sql: `INSERT INTO quarter_index (ticker, quarter, fiscal_year, published_at, source, pdf_url, ingested_at, transcript_kind)
+          VALUES (?, ?, ?, ?, ?, '', '', 'audio')
+          ON CONFLICT (ticker, quarter) DO NOTHING`,
+    args: [row.ticker, row.quarter, row.fiscalYear, row.publishedAt, row.audioUrl],
+  });
+}
+
+/** Removes what was derived from a provisional transcript before the official one is ingested. */
+export async function clearProvisionalQuarter(ticker: string, quarter: string): Promise<void> {
+  await db().batch(provisionalCleanupStatements(ticker, quarter), 'write');
+}
+
+/** "TICKER QUARTER" keys of quarters currently ingested from audio (for the "from audio" badge). */
+export async function audioQuarterKeys(ticker?: string): Promise<Set<string>> {
+  const { rows } = await db().execute({
+    sql: `SELECT ticker, quarter FROM quarter_index WHERE transcript_kind = 'audio'
+            AND ingested_at IS NOT NULL AND ingested_at != ''${ticker ? ' AND ticker = ?' : ''}`,
+    args: ticker ? [ticker] : [],
+  });
+  return new Set(rows.map(r => `${r.ticker} ${r.quarter}`));
 }
 
 // ── Sentiment ────────────────────────────────────────────────────────────────

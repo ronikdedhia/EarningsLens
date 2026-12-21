@@ -25,6 +25,12 @@ The public routes (`src/backend/middleware/auth.ts`, `PUBLIC_GET`) are `GET /api
 figures. Everything price-based is already behind sign-in; the open question is only whether a free
 sign-up is "public".
 
+## Features added after this inventory (2026-12-20)
+
+- **Public company pages** (`/c/<ticker>`, off unless `PUBLIC_PAGES=1`): an explicit allowlist of filings-derived figures and EarningsLens's own analysis, quotes cut to 300 characters, no prices or price-derived fields (tested). AI-written overview text could still mention a price-derived figure in words; review a sample before turning it on.
+- **User alert emails**: filings-derived data and EarningsLens's own analysis only; no prices, valuations or price reactions.
+- **Peers, credit ratings, presentations, annual-report checks**: company filings and AI reading of them; no prices. Price reactions to rating actions and the signal check are price-based and stay behind sign-in like the rest.
+
 ## Options for the exchange data
 
 1. **Owner-only.** Keep the price-based pages (Market, Relative, Results Tracker moves, reactions,

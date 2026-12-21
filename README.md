@@ -22,6 +22,12 @@ EarningsLens ingests NSE-listed companies' earnings call transcripts, embeds the
 | **Management Quality** | "Is this CFO getting more vague over time?" |
 | **Sentiment** | "Is management tone turning negative before the numbers confirm it?" |
 | **Keywords** | "When did 'credit costs' start appearing across NBFC transcripts?" |
+| **Call audio** | "What did management say on today's call?" — analysed from the recording the same day, replaced by the written transcript when it's filed |
+| **Signal check** | "Do red flags, tone drops or missed promises actually move the stock, or is it noise?" |
+| **Company & Peers** | "How does this company's growth, margins, ROCE, management score and promises kept rank in its sector?" |
+| **Forensic checks** | "Is cash flow lagging profit? Are related-party deals or contingent liabilities large next to net worth?" |
+| **Credit ratings & presentations** | "Was it downgraded or put on negative watch? What guidance and KPIs were in the latest deck?" |
+| **Email alerts** | "Tell me when something changes at my companies" — opt-in daily or weekly digest |
 
 ---
 
@@ -34,7 +40,13 @@ Browser (Next.js 14 App Router)
   ├── /research      → Research      (auth required)
   ├── /sentiment     → Sentiment     (auth required)
   ├── /keywords      → Keywords      (auth required)
-  ├── /pipeline      → Coverage      (auth required, 2-company free limit)
+  ├── /pipeline      → Coverage + email alerts (auth required, 2-company free limit)
+  ├── /company       → Company page: overview, forensic checks, ratings, presentation, peers (auth required)
+  ├── /scorecard     → Scorecard: results, signals, price reactions, signal check (auth required)
+  ├── /scans         → Scans and forensic flags (auth required)
+  ├── /results       → Results Tracker (auth required)
+  ├── /market        → Market (auth required)
+  ├── /relative      → Relative Performance (auth required)
   ├── /management    → Management    (auth required)
   ├── /promises      → Promises      (auth required)
   ├── /diff          → Quarter Diff  (auth required)
@@ -56,6 +68,11 @@ Express Backend (port 3001)
   ├── /api/sector         — sector narrative map
   ├── /api/daily-filings  — daily NSE filing scrape + digest
   ├── /api/quarters       — quarter index
+  ├── /api/market         — results, signals, valuation, shareholding, price reactions, signal check
+  ├── /api/company        — company profile, peers, scans, forensic flags, overview refresh
+  ├── /api/views          — Market, Relative, Results Tracker, Most Scan Matched (built daily)
+  ├── /api/alerts         — per-user alert settings, watchlist, unsubscribe
+  ├── /api/telegram       — Telegram bot webhook
   └── /api/public         — public company pages (unauthenticated, off unless PUBLIC_PAGES=1)
         │
         ├── Turso (LibSQL)   — structured/relational data
@@ -326,7 +343,7 @@ Also: `query_log` collection — every RAG query as a vector for semantic dedup.
 **`scan_members`** — companies in each fundamental/holdings scan at the last run, with since date  
 **`company_overviews`** — LLM business overview and growth catalysts per company, with the call quarter it came from  
 **`scan_history`** — scan entries and exits over time (the Saturday digest)  
-**`views_cache`** — Market, Relative Performance, Results Tracker and Most Scan Matched, built by the daily job  
+**`views_cache`** — Market, Relative Performance, Results Tracker and Most Scan Matched and one peer table per sector (`peers:<sector>`), built by the daily job  
 `guidance_promises.resolved_at` and `shareholding.created_at` are set by triggers (`scripts/init-db.ts`) and tell the alert emails what's new  
 `companies` also holds `tier`, `watch`, `backfilled_at` (history loaded), `deep_checked_at`, `scanned_at`, `forensic_at`; `quarter_index.pruned_at` marks transcripts removed from Qdrant  
 **`board_meetings`** — NSE board meetings; `brief_sent_at` marks the results-day brief  
@@ -348,8 +365,7 @@ Powered by **Clerk** (`@clerk/nextjs` v5).
 - `/` — public, no auth required
 - All other routes — inline Clerk sign-in component (no redirect)
 - `/c/<ticker>` — public company pages, when turned on (see [Public company pages](#public-company-pages-cticker-off-by-default))
-- Backend — every `/api` route requires a Clerk session token (`Authorization: Bearer`, attached by `src/frontend/api.ts`), except the read-only routes the public overview uses (`GET /api/companies`, `GET /api/insights/:ticker`, `GET /api/sentiment`), the public company page routes (`GET /api/public/companies`, `GET /api/public/company/:ticker`, 404 unless `PUBLIC_PAGES=1`) and the QStash-signed schedule/worker routes. See `src/backend/middleware/auth.ts`.
-- Backend — every `/api` route requires a Clerk session token (`Authorization: Bearer`, attached by `src/frontend/api.ts`), except the read-only routes the public overview uses (`GET /api/companies`, `GET /api/insights/:ticker`, `GET /api/sentiment`), the alert emails' unsubscribe link (`GET /api/alerts/unsubscribe`, authorised by its token) and the QStash-signed schedule/worker routes. See `src/backend/middleware/auth.ts`.
+- Backend — every `/api` route requires a Clerk session token (`Authorization: Bearer`, attached by `src/frontend/api.ts`), except: the read-only routes the public overview uses (`GET /api/companies`, `GET /api/insights/:ticker`, `GET /api/sentiment`); the public company page routes (`GET /api/public/companies`, `GET /api/public/company/:ticker`, 404 unless `PUBLIC_PAGES=1`); the alert emails' unsubscribe link (`GET /api/alerts/unsubscribe`, authorised by its token); and the QStash-signed schedule/worker routes. See `src/backend/middleware/auth.ts`.
 - Free users — 2 company limit in Coverage (enforced at API level, 402 response; the user id comes from the verified token)
 - Premium users — `is_premium = 1` in `users` table (Stripe integration pending)
 
@@ -357,7 +373,7 @@ Powered by **Clerk** (`@clerk/nextjs` v5).
 
 ## Notifications
 
-**Telegram** (`TELEGRAM_CHAT_ID`): daily filings digest, insider/deal activity, new results with valuation, FDA events, order wins, shareholding changes, results-day briefs, and a ⚠️ line for any step that failed with its error.
+**Telegram** (`TELEGRAM_CHAT_ID`): daily filings digest, insider/deal activity, new results with valuation, FDA events, order wins, shareholding changes, credit-rating upgrades/downgrades/negative watch, calls analysed from their audio, new forensic flags (including annual-report checks), results-day briefs, and a ⚠️ line for any step that failed with its error.
 
 **Email via Brevo** (`NOTIFICATION_EMAIL`): transcript discovery and ingestion, generated insights, and a copy of each research question. The weekly newsletter goes to `BREVO_TO_EMAIL`. `BREVO_FROM_EMAIL` must be a sender verified in your Brevo account.
 
@@ -398,12 +414,13 @@ NSE blocks Render's servers (HTTP 403 since 2026-11-18), so the NSE jobs run on 
 | LLM | Groq: `openai/gpt-oss-120b` (main), `openai/gpt-oss-20b` (fast tier). The Llama 3.x models were shut down on 2026-08-16. |
 | Embeddings | Voyage AI `voyage-finance-2` (1024-dim, primary) · HuggingFace `BAAI/bge-small-en-v1.5` (384-dim, fallback) |
 | Sentiment | Groq LLM classification (JSON-mode, financial domain) |
+| Speech to text | Groq Whisper `whisper-large-v3-turbo` (call audio, optional); ffmpeg to split long recordings |
 | Reranking | Cohere `rerank-v3.5` (optional, RAG quality improvement) |
 | PDF Parsing | LlamaParse (optional) · `pdf-parse` (fallback) |
 | Web Scraping | Firecrawl (optional) · axios (fallback) |
 | Vector DB | Qdrant Cloud |
 | Relational DB | Turso (LibSQL / SQLite edge) |
-| Market data | NSE public JSON endpoints and XBRL filings; openFDA |
+| Market data | NSE public JSON endpoints, XBRL filings and filing PDFs (rating letters, investor presentations, annual reports); openFDA |
 | Notifications | Telegram Bot API (alerts + two-way bot) · Brevo email |
 | Scheduled jobs | GitHub Actions (NSE jobs) · QStash / node-cron on Render (newsletter, keep-alive) |
 | Background Jobs | Upstash QStash (optional, async ingestion queue) |

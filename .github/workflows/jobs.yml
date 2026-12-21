@@ -43,6 +43,10 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci --no-audit --no-fund
+      # 2026-12-20: the call-audio step splits recordings over Groq's 25 MB limit with ffmpeg
+      - name: ffmpeg
+        if: vars.AUDIO_TRANSCRIBE == '1'
+        run: ffmpeg -version > /dev/null 2>&1 || (sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg)
       - name: Pick job
         id: pick
         run: |
@@ -59,9 +63,23 @@ jobs:
           JOB_HOST_LABEL: github-actions
           # passed as data, never interpolated into the script; run-job.ts validates it
           COVERAGE_SEED: ${{ inputs.seed }}
+          # 2026-12-20: feature switches as repository variables (Settings → Variables), so one can be
+          # turned on or off without rewriting EARNINGSLENS_ENV. A set variable wins over the same key
+          # in EARNINGSLENS_ENV (dotenv never overrides the process environment); an unset one changes nothing.
+          VAR_AUDIO_TRANSCRIBE: ${{ vars.AUDIO_TRANSCRIBE }}
+          VAR_AUDIO_PER_DAY: ${{ vars.AUDIO_PER_DAY }}
+          VAR_USER_ALERTS: ${{ vars.USER_ALERTS }}
+          VAR_USER_ALERTS_PER_RUN: ${{ vars.USER_ALERTS_PER_RUN }}
+          VAR_RATING_EXTRACT_PER_RUN: ${{ vars.RATING_EXTRACT_PER_RUN }}
+          VAR_PRESENTATIONS_PER_RUN: ${{ vars.PRESENTATIONS_PER_RUN }}
+          VAR_ANNUAL_REPORTS_PER_RUN: ${{ vars.ANNUAL_REPORTS_PER_RUN }}
         run: |
           umask 077
           printf '%s\n' "$EARNINGSLENS_ENV" > .env.local
+          for k in AUDIO_TRANSCRIBE AUDIO_PER_DAY USER_ALERTS USER_ALERTS_PER_RUN RATING_EXTRACT_PER_RUN PRESENTATIONS_PER_RUN ANNUAL_REPORTS_PER_RUN; do
+            v="$(printenv "VAR_$k" || true)"
+            if [ -n "$v" ]; then export "$k=$v"; echo "switch $k=$v (repository variable)"; fi
+          done
           case "${{ steps.pick.outputs.job }}" in daily|evening|refresh|weekly|coverage|backfill-checks) ;; *) echo "unknown job"; exit 2 ;; esac
           # 2026-12-15: tables and columns first (idempotent, a few seconds), so new code never meets an old schema
           npx tsx scripts/init-db.ts

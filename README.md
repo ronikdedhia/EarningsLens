@@ -397,6 +397,7 @@ NSE blocks Render's servers (HTTP 403 since 2026-11-18), so the NSE jobs run on 
 | Friday 12:00 | `refresh` | New transcripts for the last 2 quarters of every company |
 
 - Settings come from one encrypted repository secret, `EARNINGSLENS_ENV`, holding the contents of `.env.local`: `gh secret set EARNINGSLENS_ENV < .env.local`. Update it whenever a key changes.
+- Feature switches can also be set as repository variables, which win over the same key in the secret: `AUDIO_TRANSCRIBE`, `AUDIO_PER_DAY`, `USER_ALERTS`, `USER_ALERTS_PER_RUN`, `RATING_EXTRACT_PER_RUN`, `PRESENTATIONS_PER_RUN`, `ANNUAL_REPORTS_PER_RUN` (e.g. `gh variable set USER_ALERTS --body 1`; `gh variable delete USER_ALERTS` to fall back to the secret). The job log prints each one it applies.
 - Run one now: `gh workflow run jobs.yml -f job=daily`. Locally: `npx tsx scripts/run-job.ts daily`.
 - GitHub can start scheduled runs several minutes late, and disables schedules in a repo with no commits for 60 days (re-enable from the Actions tab).
 - To run the jobs on Render again, set `NSE_JOBS_HERE=1` there. `scripts/vm/` holds an alternative cron setup for an Indian VM.

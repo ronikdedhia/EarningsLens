@@ -7,6 +7,10 @@ import type { DailyBar } from './nse.service';
 // no network, no DB. Every figure is null when the filings needed for it aren't stored yet,
 // and a scan treats null as "not enough data", never as a match.
 
+/** Banks, NBFCs, insurers: lending and guarantees are their business (forensic checks, annual reports). */
+// 2026-12-20: moved here from forensic.service.ts, so annual-report.service.ts can share it without an import cycle
+export const FINANCIAL_SECTOR = /bank|financ|nbfc|insur|lending|capital market/i;
+
 export interface FundamentalMetrics {
   quarter:          string | null;   // latest quarter on the chosen basis
   periodEnd:        string | null;

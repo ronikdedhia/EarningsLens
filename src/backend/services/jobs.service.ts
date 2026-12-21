@@ -12,6 +12,7 @@ import { runAnalysisCatchUp } from './analysis-catchup.service';
 import { NIFTY, NIFTY_500, SECTOR_INDICES, istDate, addDays, describeFetchError } from './nse.service';
 import { listCompanies, watchedTickers } from './turso.service';
 import { runForensic } from './forensic.service';
+import { runAnnualReports } from './annual-report.service';
 import { runScans } from './scans.service';
 import { refreshOverviews } from './overview.service';
 import { runDeepQueue, runBackfill } from './coverage.service';
@@ -43,6 +44,7 @@ export interface DailyJobsResult {
   orders?:       number;
   shareholding?: number;
   forensic?:     number;   // companies with at least one forensic flag
+  annualReports?: number;  // annual reports read this run
   scans?:        number;   // scan matches across companies
   companies?:    number;
   userAlerts?:   number;   // 2026-12-20: alert emails sent to users
@@ -226,6 +228,22 @@ export function runDailyJobs(targetDate?: string): Promise<DailyJobsResult> {
       const p = await syncPresentations(Number(process.env.PRESENTATIONS_PER_RUN) || 2);
       if (p.done.length) console.log('[jobs] presentations:', p.done.join(', '), `(${p.remaining} left)`);
       await send(failureNote('Presentations', p.failures));
+    });
+
+    // 2026-12-20: related-party transactions and contingent liabilities from new annual reports.
+    // Finding them is one query on the filings stored above; a PDF is read only for a report not
+    // read yet (ANNUAL_REPORTS_PER_RUN, default 1, at most ANNUAL_REPORT_MAX_CHARS sent to the model),
+    // so outside May–October this step almost always does nothing. The forensic checks are re-run
+    // for a company whose report was read, so its new flags go out today.
+    await step('annual-reports', 'related-party and contingent-liability notes from new annual reports', async () => {
+      const a = await runAnnualReports();
+      result.annualReports = a.done.length;
+      if (a.done.length || a.pending) console.log('[jobs] annual reports:', a.done.join(', ') || 'none', `(${a.pending} waiting${a.stoppedByQuota ? ', Groq daily cap' : ''})`);
+      if (a.tickers.length) {
+        const fz = await runForensic({ tickers: a.tickers });
+        for (const m of fz.messages) await send(m);
+      }
+      await send(failureNote('Annual reports', a.failures));
     });
 
     return result;

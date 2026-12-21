@@ -10,6 +10,8 @@ import PeerTable from './PeerTable';
 // scans it matches. Data: GET /api/company/profile.
 // 2026-12-20: + credit-rating history (from rating filings) and facts from the latest investor
 // presentation (guidance, segments, KPIs, each with its page and a verified flag).
+// 2026-12-20: the annual-report figures (related-party transactions, contingent liabilities) behind
+// four of the forensic checks, with their quotes and links to the PDF pages.
 
 const API = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:3001';
 
@@ -34,11 +36,19 @@ interface Rating {
 }
 interface Fact { kind: 'guidance' | 'segment' | 'kpi'; name: string; value: string; unit: string; period: string; quote: string; page: number | null; verified: boolean; unverified: string[] }
 interface Presentation { filingId: number; title: string; pdfUrl: string; filedAt: string; quarter: string | null; facts: Fact[] }
+interface RptItem { type: string; relationship: string; counterparty: string; amount: number; closingBalance: boolean; quote: string; verified: boolean }
+interface ContingentItem { kind: string; description: string; amount: number; quote: string; verified: boolean }
+interface NoteBase { basis: string; unit: string; pages: number[] }
+interface AnnualReport {
+  fiscalYear: number; pdfUrl: string; filedDate: string; status: 'done' | 'no_notes' | 'failed'; note: string;
+  rpt: (NoteBase & { items: RptItem[] }) | null;
+  contingent: (NoteBase & { total: number | null; totalQuote: string; totalFromItems: boolean; items: ContingentItem[] }) | null;
+}
 interface Profile {
   company: { ticker: string; name: string; sector: string };
   overview: StoredOverview | null;
   metrics: Metrics;
-  forensic: { flags: Flag[]; notChecked: string[]; checks: Array<{ id: string; label: string; rule: string }> };
+  forensic: { flags: Flag[]; notChecked: string[]; checks: Array<{ id: string; label: string; rule: string }>; annualReports?: AnnualReport[] | null };   // null for lenders and insurers
   scans: { matches: Array<{ scan: string; label: string; detail: string }>; unknown: number };
   ratings?: Rating[];
   presentation?: Presentation | null;
@@ -168,6 +178,91 @@ function MetricsGrid({ m }: { m: Metrics }) {
         From the results XBRL ({m.basis ?? 'n/a'}). Balance sheet{m.balanceSheetDate ? ` as of ${m.balanceSheetDate}` : ': none filed yet'}; companies file it with Q2 and Q4 results only.
       </p>
     </>
+  );
+}
+
+const RPT_TYPE: Record<string, string> = {
+  sales: 'Sales', purchases: 'Purchases', loans_given: 'Loans given', loans_taken: 'Loans taken', guarantees_given: 'Guarantees given',
+  investments: 'Investments', remuneration: 'Remuneration', other: 'Other',
+};
+const RELATION: Record<string, string> = {
+  subsidiary: 'subsidiary', wholly_owned_subsidiary: 'wholly owned subsidiary', associate: 'associate', joint_venture: 'JV',
+  kmp: 'KMP', promoter_entity: 'promoter entity', other: 'other',
+};
+// NSE archive URLs only; never a javascript: or other scheme from stored data
+const safeUrl = (u: string) => (/^https?:\/\//i.test(u) ? u : undefined);
+
+function PageLinks({ url, pages }: { url: string; pages: number[] }) {
+  const href = safeUrl(url);
+  return (
+    <span className="text-slate-500">PDF p. {pages.map((p, i) => (
+      <span key={p}>{i > 0 && ', '}{href ? <a href={`${href}#page=${p}`} target="_blank" rel="noopener noreferrer" className="underline hover:text-slate-300">{p}</a> : p}</span>
+    ))}</span>
+  );
+}
+
+function Unverified({ n }: { n: number }) {
+  return n ? <p className="text-[11px] text-amber-400 mt-1">⚠ {n} figure{n > 1 ? 's' : ''} the model read could not be found in the note&apos;s pages; not shown and not used in the checks.</p> : null;
+}
+
+function AnnualReportFacts({ reports }: { reports: AnnualReport[] }) {
+  if (!reports.length) {
+    return <p className="text-[11px] text-slate-500 mt-3">No annual report read yet. The 16:00 job reads new ones from the NSE filings (May to October, mostly).</p>;
+  }
+  return (
+    <div className="mt-4 space-y-3">
+      {reports.map(r => {
+        const href = safeUrl(r.pdfUrl);
+        const rptItems = r.rpt?.items.filter(i => i.verified) ?? [];
+        const clItems = r.contingent?.items.filter(i => i.verified) ?? [];
+        return (
+          <div key={r.fiscalYear} className="rounded-lg bg-slate-800/60 p-3 text-xs">
+            <div className="flex items-center gap-2 flex-wrap mb-2">
+              <span className="font-semibold text-white">FY{r.fiscalYear} annual report</span>
+              <span className="text-slate-500">filed {r.filedDate}</span>
+              {href && <a href={href} target="_blank" rel="noopener noreferrer" className="text-sky-400 hover:text-sky-300 underline">PDF</a>}
+            </div>
+            {r.note && <p className="text-[11px] text-slate-500 mb-2">{r.status === 'failed' ? 'Could not be read: ' : ''}{r.note}</p>}
+            {r.rpt && (
+              <div className="mb-3">
+                <div className="text-slate-400 mb-1">Related-party transactions · {r.rpt.basis.toLowerCase()} · <PageLinks url={r.pdfUrl} pages={r.rpt.pages} /></div>
+                {rptItems.length ? (
+                  <ul className="space-y-1">
+                    {rptItems.map((i, k) => (
+                      <li key={k} className="text-slate-300">
+                        <b className="text-slate-100">{RPT_TYPE[i.type] ?? i.type}</b> {cr(i.amount)}{i.closingBalance ? ' (year-end balance)' : ''}
+                        <span className="text-slate-500"> · {i.counterparty} ({RELATION[i.relationship] ?? i.relationship})</span>
+                        {i.quote && <span className="block text-[11px] text-slate-500 italic">“{i.quote}”</span>}
+                      </li>
+                    ))}
+                  </ul>
+                ) : <p className="text-slate-500">No figures found in the note.</p>}
+                <Unverified n={r.rpt.items.length - rptItems.length} />
+              </div>
+            )}
+            {r.contingent && (
+              <div>
+                <div className="text-slate-400 mb-1">Contingent liabilities · {r.contingent.basis.toLowerCase()} · <PageLinks url={r.pdfUrl} pages={r.contingent.pages} /></div>
+                <p className="text-slate-300"><b className="text-slate-100">Total {cr(r.contingent.total)}</b>{r.contingent.totalFromItems ? ' (sum of the components below; no total found in the note)' : ''}
+                  {r.contingent.totalQuote && <span className="block text-[11px] text-slate-500 italic">“{r.contingent.totalQuote}”</span>}</p>
+                {clItems.length > 0 && (
+                  <ul className="space-y-1 mt-1">
+                    {clItems.map((i, k) => (
+                      <li key={k} className="text-slate-300">
+                        <b className="text-slate-100">{i.kind === 'tax' ? 'Tax' : i.kind === 'guarantee' ? 'Guarantees' : 'Other'}</b> {cr(i.amount)}<span className="text-slate-500"> · {i.description}</span>
+                        {i.quote && <span className="block text-[11px] text-slate-500 italic">“{i.quote}”</span>}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                <Unverified n={r.contingent.items.length - clItems.length} />
+              </div>
+            )}
+          </div>
+        );
+      })}
+      <p className="text-[11px] text-slate-500">Read by an AI model from the note&apos;s pages only; every figure shown was found printed on those pages. Amounts converted from the report&apos;s stated unit.</p>
+    </div>
   );
 }
 
@@ -334,9 +429,9 @@ export default function CompanyProfile() {
             {showRules && (
               <ul className="mt-3 space-y-0.5 text-[11px] text-slate-400">
                 {data.forensic.checks.map(c => <li key={c.id}><b className="text-slate-300">{c.label}</b> — {c.rule}</li>)}
-                <li className="text-slate-500 mt-1">Contingent liabilities and related-party transactions aren't checked: they are only in the annual report notes.</li>
               </ul>
             )}
+            {data.forensic.annualReports && <AnnualReportFacts reports={data.forensic.annualReports} />}
           </Section>
 
           {data.ratings && data.ratings.length > 0 && (

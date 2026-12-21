@@ -208,4 +208,29 @@ export const PresentationFactsSchema = z.object({
   })),
   segments: z.array(PresentationFigure),
   kpis:     z.array(PresentationFigure),
+// ── Annual report notes (2026-12-20) ──────────────────────────────────────────
+// Amounts as printed, in the unit the note states (converted to rupees in annual-report.service.ts).
+// Types and relationships are strings normalised in code (utils/annual-report.ts): an enum the
+// model misses makes Groq reject the whole response.
+export const RelatedPartyNoteSchema = z.object({
+  found: z.boolean(),               // the text has the related-party transactions table
+  items: z.array(z.object({
+    type:           z.string(),     // sales | purchases | loans_given | loans_taken | guarantees_given | investments | remuneration | other
+    relationship:   z.string(),     // subsidiary | wholly_owned_subsidiary | associate | joint_venture | kmp | promoter_entity | other
+    counterparty:   z.string(),
+    amount:         z.number(),
+    closingBalance: z.boolean(),    // year-end outstanding balance (true) or a transaction during the year (false)
+    quote:          z.string(),     // verbatim row
+  })),
+});
+export const ContingentNoteSchema = z.object({
+  found:      z.boolean(),
+  total:      z.number().nullable(),   // as printed; null when the note prints no total
+  totalQuote: z.string(),
+  items:      z.array(z.object({
+    kind:        z.string(),        // tax | guarantee | other
+    description: z.string(),
+    amount:      z.number(),
+    quote:       z.string(),
+  })),
 });

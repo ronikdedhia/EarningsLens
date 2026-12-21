@@ -89,3 +89,19 @@ export function allText(v: unknown): string {
   if (v && typeof v === 'object') return Object.values(v).map(allText).join('\n');
   return '';
 }
+
+/**
+ * 2026-12-20: is `value` printed in `text` as a number, exactly as written up to rounding in the
+ * last decimal? For figures the model copies from a table (annual report notes), where small
+ * values ("5.32") matter, so unlike extractNumbers nothing is skipped as noise; in exchange the
+ * tolerance is tight. Brackets and minus signs are ignored: (1,234.56) is 1234.56.
+ */
+export function numberAppearsIn(value: number, text: string): boolean {
+  if (!Number.isFinite(value) || value === 0) return false;
+  const v = Math.abs(value);
+  for (const m of text.matchAll(NUMBER)) {
+    const n = Number(m[1].replace(/,/g, ''));
+    if (Number.isFinite(n) && Math.abs(n - v) <= Math.max(0.006, 0.001 * n)) return true;
+  }
+  return false;
+}

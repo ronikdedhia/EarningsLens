@@ -1,9 +1,10 @@
 import { fetchDailyBars, addDays, istDate, MARKET_CLOSE_MINUTES, NIFTY, describeFetchError, type DailyBar } from './nse.service';
 import {
-  getPriceRange, savePriceBars, savePriceRows, priceCountsByDate, getPriceBars, listEventsNeedingReaction, upsertReaction,
+  getPriceRange, savePriceBars, savePriceRows, priceCountsByDate, getPriceBars, getPriceBarsMany, listEventsNeedingReaction, upsertReactions,
   type MarketEvent, type ReactionRow,
 } from './market-store.service';
 import { fetchBhavcopy } from './market-feeds.service';
+import { listCompanies, watchedTickers } from './turso.service';
 
 export const HORIZONS = [1, 5, 20] as const;
 
@@ -173,45 +174,60 @@ export async function syncMarketPrices(fromIso: string, toIso: string, tickers: 
   return { days, bars, remaining, failures };
 }
 
-export async function syncPriceReactions(): Promise<{ updated: number; failures: string[] }> {
+/**
+ * 2026-12-21: the daily step took ~35 minutes at market-wide coverage (one NSE history request and
+ * one read per company, one write per event), so the 55-minute job timed out before the later steps
+ * ran. Now: the market-wide `prices` step is the price source for every company; NSE history is
+ * fetched per company only for deep-tier and watched ones (fetch: 'all' for the backfill script),
+ * within `budgetMinutes`; bars are read in one bulk query and reactions written in batches. An event
+ * whose prices aren't stored yet stays incomplete and is measured on a later run.
+ */
+export async function syncPriceReactions(opts: { fetch?: 'all' | 'deep_and_watched'; budgetMinutes?: number } = {}): Promise<{ updated: number; failures: string[] }> {
   const today = istDate(new Date());
   const since = addDays(today, -LOOKBACK_DAYS);
   const events = await listEventsNeedingReaction(since);
   if (!events.length) return { updated: 0, failures: [] };
-
   const failures: string[] = [];
   const earliest = events.reduce((m, e) => (e.date < m ? e.date : m), today);
   const from = addDays(earliest, -10);
-
   try {
     await ensurePrices(NIFTY, from, today);
   } catch (err) {
     return { updated: 0, failures: [`NIFTY 50 prices: ${describeFetchError(err)}`] };
   }
   const index = await getPriceBars(NIFTY, from);
-
   const byTicker = new Map<string, MarketEvent[]>();
   for (const e of events) (byTicker.get(e.ticker) ?? byTicker.set(e.ticker, []).get(e.ticker)!).push(e);
 
-  let updated = 0;
+  const fetchAll = opts.fetch === 'all';
+  const fetchSet = fetchAll ? null : new Set([
+    ...(await listCompanies(['deep'])).map(c => c.ticker), ...(await watchedTickers()),
+  ]);
+  const budget = opts.budgetMinutes ?? (Number(process.env.REACTIONS_FETCH_MINUTES) || 10);
+  const deadline = Date.now() + budget * 60_000;
+  const earliestBy = (evs: MarketEvent[]) => addDays(evs.reduce((m, e) => (e.date < m ? e.date : m), today), -10);
   for (const [ticker, evs] of byTicker) {
-    const tFrom = addDays(evs.reduce((m, e) => (e.date < m ? e.date : m), today), -10);
+    if (!fetchAll && !fetchSet!.has(ticker)) continue;
+    if (Date.now() > deadline) break;   // the rest use what's stored; tomorrow's run continues
     try {
-      await ensurePrices(ticker, tFrom, today);
+      await ensurePrices(ticker, earliestBy(evs), today);
     } catch (err) {
       failures.push(`${ticker} prices: ${describeFetchError(err)}`);
-      continue;
     }
-    const bars = await getPriceBars(ticker, tFrom);
+  }
+  const bars = await getPriceBarsMany([...byTicker.keys()], from);
+  const rows: ReactionRow[] = [];
+  for (const [ticker, evs] of byTicker) {
+    const b = bars.get(ticker) ?? [];
     for (const e of evs) {
-      const r = computeReaction(bars, index, e.date, e.minutes);
-      await upsertReaction({
+      const r = computeReaction(b, index, e.date, e.minutes);
+      rows.push({
         eventType: e.type, eventId: e.id, ticker, eventDate: e.date, label: e.label, category: e.category,
         baseDate: r.baseDate, ret1: r.ret[1], ret5: r.ret[5], ret20: r.ret[20],
         nifty1: r.nifty[1], nifty5: r.nifty[5], nifty20: r.nifty[20], complete: r.complete,
       });
-      updated++;
     }
   }
-  return { updated, failures };
+  await upsertReactions(rows);
+  return { updated: rows.length, failures };
 }

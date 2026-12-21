@@ -111,7 +111,7 @@ async function main() {
   }
   if (want('reactions')) {
     console.log('Price reactions…');
-    const r = await syncPriceReactions();
+    const r = await syncPriceReactions({ fetch: 'all', budgetMinutes: 600 });
     console.log(`  ${r.updated} events measured`);
     r.failures.forEach(x => console.log(`  ! ${x}`));
   }

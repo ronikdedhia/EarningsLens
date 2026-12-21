@@ -222,8 +222,8 @@ export interface ReactionRow {
   complete:  boolean;
 }
 
-export async function upsertReaction(r: ReactionRow): Promise<void> {
-  await db().execute({
+function reactionStatement(r: ReactionRow): InStatement {
+  return {
     sql: `INSERT INTO price_reactions
             (event_type, event_id, ticker, event_date, label, category, base_date,
              ret_1d, ret_5d, ret_20d, nifty_1d, nifty_5d, nifty_20d, complete, updated_at)
@@ -237,7 +237,16 @@ export async function upsertReaction(r: ReactionRow): Promise<void> {
       r.eventType, r.eventId, r.ticker, r.eventDate, r.label, r.category, r.baseDate,
       r.ret1, r.ret5, r.ret20, r.nifty1, r.nifty5, r.nifty20, r.complete ? 1 : 0,
     ],
-  });
+  };
+}
+
+export async function upsertReaction(r: ReactionRow): Promise<void> {
+  await db().execute(reactionStatement(r));
+}
+
+/** 2026-12-21: many reactions in batched writes (the daily step stores thousands). */
+export async function upsertReactions(rows: ReactionRow[]): Promise<void> {
+  for (let i = 0; i < rows.length; i += 200) await db().batch(rows.slice(i, i + 200).map(reactionStatement), 'write');
 }
 
 /** limit (2026-12-20): the signal check reads every measured event, not the latest 5,000. */

@@ -1,5 +1,6 @@
 import { Client } from '@upstash/qstash';
 import { ingestGraph } from '../graphs/ingest.graph';
+import type { TranscriptKind } from '../utils/audio-call';
 
 export interface IngestBody {
   ticker:       string;
@@ -8,6 +9,7 @@ export interface IngestBody {
   publishedAt?: string;
   source?:      string;
   transcript:   string;
+  kind?:        TranscriptKind;   // 2026-12-21: 'audio' = provisional transcript from the call recording
 }
 
 export interface IngestResult {
@@ -26,7 +28,9 @@ export async function runIngestion(body: IngestBody): Promise<IngestResult> {
     publishedAt: body.publishedAt ?? '',
     source:      body.source ?? '',
     transcript:  body.transcript,
+    kind:        body.kind === 'audio' ? 'audio' : 'written',
     skipped:     false,
+    replace:     false,
     points:      [],
     turns:       0,
     result:      { message: '' },

@@ -31,6 +31,7 @@ export interface Citation {
   speaker: string;
   text:    string;
   source:  string;
+  fromAudio?: boolean;   // 2026-12-21: provisional transcript from the call recording
 }
 
 export interface SentimentPoint {
@@ -95,6 +96,7 @@ async function sentimentNode(state: typeof RAGAnnotation.State) {
     speaker: `${c.speakerRole} ${c.speakerName}`,
     text:    c.text,
     source:  c.source,
+    ...(c.transcriptKind === 'audio' ? { fromAudio: true } : {}),
   }));
   const sentimentData: SentimentPoint[] = state.chunks.map((c, i) => ({
     quarter: c.quarter,

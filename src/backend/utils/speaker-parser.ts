@@ -14,6 +14,8 @@ export interface ParsedTurn {
   role: SpeakerRole;
   topic: string;
   content: string;
+  // 2026-12-21: set by utils/audio-call.ts audioTurns (no Analyst role to start Q&A from)
+  section?: 'prepared' | 'qa';
 }
 
 const ROLE_PATTERNS: Array<{ pattern: RegExp; role: SpeakerRole }> = [

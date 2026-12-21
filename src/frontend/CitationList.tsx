@@ -2,6 +2,7 @@
 
 import { useState } from 'react';
 import type { Citation } from './QueryInterface';
+import AudioBadge from './AudioBadge';
 
 interface Props { citations: Citation[] }
 
@@ -37,6 +38,7 @@ export default function CitationList({ citations }: Props) {
                 {c.ticker}
               </span>
               <span className="text-xs" style={{ color: 'rgba(255,255,255,0.45)' }}>{c.quarter}</span>
+              {c.fromAudio && <AudioBadge />}
               <span className="text-xs" style={{ color: 'rgba(255,255,255,0.2)' }}>·</span>
               <span className="text-xs" style={{ color: 'rgba(255,255,255,0.45)' }}>{c.speaker}</span>
               <CopyButton text={`[${c.ticker} ${c.quarter} — ${c.speaker}]\n"${c.text}"`} />

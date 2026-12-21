@@ -1,5 +1,5 @@
 import { Router, Request, Response } from 'express';
-import { getRedFlags, getRecentRedFlags } from '../services/turso.service';
+import { getRedFlags, getRecentRedFlags, audioQuarterKeys } from '../services/turso.service';
 import { scanAndSaveRedFlags } from '../services/redflags.service';
 
 const router = Router();
@@ -9,15 +9,16 @@ router.get('/', async (req: Request, res: Response) => {
   const { ticker, quarter } = req.query as { ticker?: string; quarter?: string };
   if (!ticker) return res.status(400).json({ error: 'ticker required' });
 
-  const flags = await getRedFlags(ticker.toUpperCase(), quarter);
-  return res.json({ flags });
+  const [flags, audio] = await Promise.all([getRedFlags(ticker.toUpperCase(), quarter), audioQuarterKeys(ticker.toUpperCase())]);
+  // 2026-12-21: fromAudio = found in the provisional transcript from the call recording
+  return res.json({ flags: flags.map(f => ({ ...f, fromAudio: audio.has(`${f.ticker} ${f.quarter}`) })) });
 });
 
 // GET /api/redflags/feed?days=7
 router.get('/feed', async (req: Request, res: Response) => {
   const days = Math.min(30, Math.max(1, Number(req.query.days ?? 7)));
-  const flags = await getRecentRedFlags(days, 50);
-  return res.json({ flags });
+  const [flags, audio] = await Promise.all([getRecentRedFlags(days, 50), audioQuarterKeys()]);
+  return res.json({ flags: flags.map(f => ({ ...f, fromAudio: audio.has(`${f.ticker} ${f.quarter}`) })) });
 });
 
 // POST /api/redflags/scan  { ticker, quarter }

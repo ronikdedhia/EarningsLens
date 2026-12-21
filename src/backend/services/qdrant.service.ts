@@ -16,6 +16,8 @@ export interface ChunkPayload extends Record<string, unknown> {
   chunkIndex?: number;
   // 'qa' from the first analyst turn onward. Absent on older chunks.
   section?: 'prepared' | 'qa';
+  // 2026-12-21: 'audio' = provisional transcript from the call recording; absent = written transcript
+  transcriptKind?: 'audio';
 }
 
 export interface SearchFilter {

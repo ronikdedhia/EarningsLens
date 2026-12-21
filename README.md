@@ -170,6 +170,16 @@ POST /api/ingest
 - The default watchlist lives in `src/backend/watchlist.ts` (WOCKPHARMA, IONEXCHANG, TRUALT, MOREPENLAB, RUBICON, IVALUE, VENKEYS, SUNPHARMA). `npm run watchlist` makes the database match it.
 - Daily job at 16:00 IST runs filings, insider/deal signals, results (+ valuation), FDA and orders, shareholding, prices, a few quarters of promise/red-flag catch-up, and price reactions; each step reports its own failures to Telegram. See [Scheduled jobs](#scheduled-jobs).
 
+### Call audio: same-day analysis ✦ NEW
+Companies file the written transcript days after an earnings call, but SEBI LODR makes them publish the call's audio recording within 24 hours, usually as an NSE announcement such as "Audio recording of the Earnings Call" (2026-12-21). With `AUDIO_TRANSCRIBE=1` the 16:00 job:
+- **Finds** recording announcements among the stored daily filings of deep companies from the last 3 days (`src/backend/utils/audio-call.ts`: subject rules exclude transcripts, schedules and AGMs), and takes the link from the announcement text, else from the attachment PDF. A direct `.mp3/.m4a/.wav/.mp4/…` link is downloaded; a company page is searched for the file (links naming the quarter first). YouTube/Zoom links are skipped (no downloader). The quarter comes from the text ("Q2 & H1 FY27", "quarter ended September 30, 2026"), else it is the last quarter ended.
+- **Transcribes** the recording with Groq Whisper (`GROQ_WHISPER_MODEL`, default `whisper-large-v3-turbo`). Downloads are capped (`AUDIO_MAX_MB`, `AUDIO_DOWNLOAD_TIMEOUT_SECONDS`) and must be audio/video. Groq takes 25 MB per file; larger recordings are cut into 20-minute mono MP3 pieces with `ffmpeg` (installed on GitHub's ubuntu runners). Without ffmpeg the call fails with a message saying so.
+- **Ingests** the text through the normal pipeline as a **provisional** transcript (`quarter_index.transcript_kind = 'audio'`, chunk payload `transcriptKind: 'audio'`), so Research, red flags, promises, sentiment and the overview work the same day. Whisper doesn't identify speakers, so the whole call is one speaker with role `Other`, split into prepared remarks and Q&A at the moderator's first-question cue. Promise extraction reads `Other`, so it still runs. Management scoring and Sector Pulse read only CEO/CFO chunks and find nothing until the official transcript arrives. Analyst questions are not separated from management's answers.
+- **Replaces** the provisional quarter when the written transcript arrives, from the daily filings (same step) or from discovery (Friday refresh, Coverage). The quarter's vectors, sentiment rows, red flags and their price reactions, promises, management score and sector narrative are deleted. Earlier promises resolved against the audio go back to pending, and the overview is rebuilt. Then the written transcript is ingested and analysed again.
+- At most `AUDIO_PER_DAY` (2) recordings a day, watched companies first. Attempts are kept in `audio_calls`, and a failed one is retried on later days, up to 3 tries. The transcript is stored, so a retry after Groq's daily cap doesn't pay for Whisper again. Audio minutes go into the step's `job_runs` cost (`audio 58min`).
+- Telegram (watched companies): "🎙 TICKER Q2FY27 call analysed from the audio recording", with the red flags, the promise count and the recording link, marked as not yet the official transcript.
+- Pages: a **from audio** badge on the quarter in the Overview company cards, Research citations, Red Flags and Promises. Coverage shows `already_ingested (from audio; official transcript not filed yet)` for those quarters.
+
 ### Scorecard `/scorecard` ✦ NEW
 All from NSE's public JSON endpoints, no LLM involved:
 - **Quarterly numbers** — revenue, EBITDA, PAT, EPS and margins from the results XBRL each company files (NSE "Integrated Filing", periods from Mar-2025), with QoQ and YoY. EBITDA = PBT − exceptional items + finance costs + depreciation − other income. A Telegram message goes out when a new quarter is filed, listing the revenue/margin promises management made in the previous quarters. Promise resolution also reads these figures.
@@ -306,6 +316,7 @@ Also: `query_log` collection — every RAG query as a vector for semantic dedup.
 **`shareholding`** — promoter/FII/DII/MF % per quarter, named ≥1% institutions  
 **`order_wins`** — contract wins with value, client and extraction method  
 **`job_runs`** — last run of each scheduled job (shown on `/version` and by `npm run check-deploy`)  
+**`audio_calls`** — earnings-call recordings found in the filings: quarter, audio URL, status, tries, audio seconds, transcript. `quarter_index.transcript_kind` is `audio` for a provisional transcript from the recording, `written` otherwise  
 
 ---
 
@@ -340,6 +351,7 @@ NSE blocks Render's servers (HTTP 403 since 2026-11-18), so the NSE jobs run on 
 | Saturday 09:00 | `weekly` | Saturday digest; Qdrant upkeep |
 | On demand | `coverage` | Adds companies (`-f seed="nifty500:listed nifty50:deep"`, or `all:listed` for every NSE equity) and loads their history for up to 40 min. Re-run until `/coverage` shows nothing left to load. `gh workflow run jobs.yml -f job=coverage -f seed="…"` |
 | Once | `backfill-checks` | `db:init`, then re-reads every results XBRL (balance sheet + cash flow), 8 quarters of shareholding, announcement tags on stored filings, and a silent first forensic/scan run. `gh workflow run jobs.yml -f job=backfill-checks` |
+| Daily 16:00, with `AUDIO_TRANSCRIBE=1` | `daily` (`audio` step) | Earnings calls from their audio recordings (`AUDIO_PER_DAY`, 2), and provisional quarters swapped for written transcripts filed since |
 | Daily 19:00 | `evening` | Results-day briefs for board meetings tomorrow |
 | Friday 12:00 | `refresh` | New transcripts for the last 2 quarters of every company |
 
@@ -424,6 +436,10 @@ npm run dev
 | `OVERVIEW_PER_DAY` | `2` | Company overviews the daily job rebuilds after new calls (about 5 Groq calls each) |
 | `OVERVIEW_MAX_WINDOWS` | `4` | Transcript parts an overview reads (prepared remarks first) |
 | `DEEP_PER_DAY` | `1` | New deep-coverage companies whose last 4 transcripts the daily job ingests |
+| `AUDIO_TRANSCRIBE` | — | Set `1` to analyse earnings calls from their audio recordings the same day (Groq Whisper, billed per audio minute, plus a full transcript analysis per call). Off by default |
+| `AUDIO_PER_DAY` | `2` | Call recordings transcribed per day |
+| `GROQ_WHISPER_MODEL` | `whisper-large-v3-turbo` | Groq speech-to-text model (`whisper-large-v3` is more accurate and costs more) |
+| `AUDIO_MAX_MB` / `AUDIO_DOWNLOAD_TIMEOUT_SECONDS` | `300` / `300` | Largest recording downloaded, and the download timeout |
 | `FILING_CLASSIFY_PER_RUN` | `300` | Filings the model classifies per run (after the rules; listed-tier filings never) |
 | `FILING_SUMMARIES_PER_DAY` | `40` | Filing PDFs summarised per run (deep: importance 3+, covered: 4+) |
 | `BACKFILL_MINUTES_DAILY` | `10` | Time the daily job spends loading history for new companies |

@@ -17,6 +17,7 @@ import { refreshOverviews } from './overview.service';
 import { runDeepQueue, runBackfill } from './coverage.service';
 import { buildViews } from './market-views.service';
 import { buildPeerViews } from './peers.service';
+import { runAudioTranscripts } from './audio-transcripts.service';
 import { snapshot, diff, formatStep, type StepCost } from './usage.service';
 
 async function send(html: string | null) {
@@ -182,6 +183,19 @@ export function runDailyJobs(targetDate?: string): Promise<DailyJobsResult> {
       if (q.done.length) console.log('[jobs] deep coverage:', q.done.join(', '), `(${q.remaining} waiting)`);
     });
 
+    // 2026-12-21: same-day call analysis from the audio recording (off unless AUDIO_TRANSCRIBE=1:
+    // Whisper is billed per audio minute and each call is a full transcript analysis). Before
+    // overviews, so a call analysed from its audio gets its company page today.
+    if (process.env.AUDIO_TRANSCRIBE === '1') {
+      await step('audio', 'earnings calls from their audio recordings', async () => {
+        const a = await runAudioTranscripts(Number(process.env.AUDIO_PER_DAY) || 2);
+        for (const m of a.messages) await send(m);
+        if (a.done.length || a.replaced.length) {
+          console.log('[jobs] audio:', a.done.join(', ') || 'none', '| replaced by transcripts:', a.replaced.join(', ') || 'none');
+        }
+        await send(failureNote('Call audio', a.failures));
+      });
+    }
     await step('overviews', 'company pages after new earnings calls', async () => {
       const o = await refreshOverviews(Number(process.env.OVERVIEW_PER_DAY) || 2);
       for (const m of o.messages) await send(m);

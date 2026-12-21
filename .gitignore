@@ -39,3 +39,5 @@ dist/
 .vscode/
 
 .claude
+# eval output (run results, to-label files with transcript text)
+eval/results/

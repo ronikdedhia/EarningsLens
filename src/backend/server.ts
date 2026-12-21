@@ -32,6 +32,7 @@ import { requireAuth } from './middleware/auth';
 import { marketRouter } from './routes/market.route';
 import { companyRouter } from './routes/company.route';
 import { viewsRouter } from './routes/views.route';
+import { publicRouter } from './routes/public.route';
 import { registerBriefsSchedule } from './routes/keepalive.route';
 import { runDailyJobs, runEveningJobs } from './services/jobs.service';
 import { modelId } from './services/llm';
@@ -74,6 +75,7 @@ app.use('/api/market',        marketRouter);
 app.use('/api/company',       companyRouter);
 app.use('/api/views',         viewsRouter);
 app.use('/api/telegram',      telegramRouter);
+app.use('/api/public',        publicRouter);   // 2026-12-20: public company pages, off unless PUBLIC_PAGES=1
 
 app.get('/health', (_, res) => res.json({ status: 'ok' }));
 

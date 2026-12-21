@@ -8,6 +8,10 @@ const PUBLIC_GET: RegExp[] = [
   /^\/companies$/,
   /^\/insights\/[^/]+$/,
   /^\/sentiment$/,
+  // 2026-12-20: public company pages (routes/public.route.ts; 404 unless PUBLIC_PAGES=1).
+  // Exactly these two paths: the allowlisted page data and the list of tickers that have one.
+  /^\/public\/companies$/,
+  /^\/public\/company\/[^/]+$/,
   // The Scorecard's numbers and calendar are exchange data, but keep them behind
   // sign-in like the other research pages.
 ];

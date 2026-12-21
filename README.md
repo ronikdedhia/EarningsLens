@@ -28,6 +28,8 @@ EarningsLens ingests NSE-listed companies' earnings call transcripts, embeds the
 | **Forensic checks** | "Is cash flow lagging profit? Are related-party deals or contingent liabilities large next to net worth?" |
 | **Credit ratings & presentations** | "Was it downgraded or put on negative watch? What guidance and KPIs were in the latest deck?" |
 | **Email alerts** | "Tell me when something changes at my companies" — opt-in daily or weekly digest |
+| **Public company pages** | "Show me what the filings and calls say about this company" — one indexable page per company at `/c/<ticker>`, no sign-in |
+| **Premium** | "Track more than 2 companies" — one-time Razorpay payment for 30 days (demo, test mode) |
 
 ---
 
@@ -36,11 +38,11 @@ EarningsLens ingests NSE-listed companies' earnings call transcripts, embeds the
 ```
 Browser (Next.js 14 App Router)
   ├── /              → Overview      (public)
-  ├── /c/<ticker>    → Public company page (public, off unless NEXT_PUBLIC_PUBLIC_PAGES=1)
+  ├── /c/<ticker>    → Public company page (public; needs NEXT_PUBLIC_PUBLIC_PAGES=1, on in production)
   ├── /research      → Research      (auth required)
   ├── /sentiment     → Sentiment     (auth required)
   ├── /keywords      → Keywords      (auth required)
-  ├── /pipeline      → Coverage + email alerts (auth required, 2-company free limit)
+  ├── /pipeline      → Coverage + Plan (Razorpay) + email alerts (auth required, 2-company free limit)
   ├── /company       → Company page: overview, forensic checks, ratings, presentation, peers (auth required)
   ├── /scorecard     → Scorecard: results, signals, price reactions, signal check (auth required)
   ├── /scans         → Scans and forensic flags (auth required)
@@ -72,8 +74,9 @@ Express Backend (port 3001)
   ├── /api/company        — company profile, peers, scans, forensic flags, overview refresh
   ├── /api/views          — Market, Relative, Results Tracker, Most Scan Matched (built daily)
   ├── /api/alerts         — per-user alert settings, watchlist, unsubscribe
+  ├── /api/billing        — Premium: plan status, Razorpay order, payment verification
   ├── /api/telegram       — Telegram bot webhook
-  └── /api/public         — public company pages (unauthenticated, off unless PUBLIC_PAGES=1)
+  └── /api/public         — public company pages (unauthenticated; needs PUBLIC_PAGES=1, on in production)
         │
         ├── Turso (LibSQL)   — structured/relational data
         └── Qdrant           — vector embeddings + semantic search
@@ -172,7 +175,8 @@ POST /api/ingest
 - Add companies by NSE ticker or name (auto-discovers from Screener.in)
 - Finds transcript PDFs on NSE first (exact filing time), then Screener.in, then the BSE API
 - Optional LlamaParse for PDF extraction (falls back to `pdf-parse`)
-- Free accounts: 2 companies max (tracked in `user_companies`)
+- Free accounts: 2 companies max (tracked in `user_companies`). Adding a third, in Coverage or in the Alerts panel, answers 402 "Free accounts can track up to 2 companies…"
+- **Plan** panel: Premium status, and **Upgrade: ₹499 for 30 days** through Razorpay Checkout (see [Auth & Paywall](#auth--paywall))
 - **Alerts** panel: switch on email alerts and edit your companies (see below)
 - Email notification on discovery + ingestion
 
@@ -202,10 +206,8 @@ Companies file the written transcript days after an earnings call, but SEBI LODR
 All from NSE's public JSON endpoints, no LLM involved:
 - **Quarterly numbers** — revenue, EBITDA, PAT, EPS and margins from the results XBRL each company files (NSE "Integrated Filing", periods from Mar-2025), with QoQ and YoY. EBITDA = PBT − exceptional items + finance costs + depreciation − other income. A Telegram message goes out when a new quarter is filed, listing the revenue/margin promises management made in the previous quarters. Promise resolution also reads these figures.
 - **Insider and deal activity** — insider trades and pledges (PIT Reg 7 XBRL), SAST Reg 29 disclosures, the promoter pledge snapshot, and bulk/block deals. New rows go to Telegram daily; promoter selling or pledging, rising pledge %, invoked pledges and all bulk/block deals are marked ⚠️.
-- **Price reactions** — the stock's move and NIFTY 50's move 1, 5 and 20 sessions after every filing, red flag and signal, summarised by filing importance, flag severity and signal type. Returns compound NSE's adjusted previous close, so splits and bonuses don't distort them. Events filed after 15:30 IST are measured from that day's close; earlier or untimed events from the previous close. Red flags are measured from the transcript's NSE filing time.
 - **Signal check** (2026-12-20) — whether each kind of event moves the stock more than noise would. Each company and date counts once, the moves are averaged over periods as long as the horizon (1, 7 or 28 calendar days) so overlapping windows don't count twice, and a t-statistic is taken on those period averages. "signal" needs |t| ≥ 3 and the same direction in the earlier and later half of the data; "weak" needs |t| ≥ 2; fewer than 20 periods is "too few". The page also says how many of the tests would reach |t| ≥ 2 by chance. Two transcript events are measured for it: **call tone vs last call** (signed chunk sentiment, "fell"/"rose" at a change of 0.10 or more) and **earlier promises** resolved by the call ("mostly missed", "some missed", "none missed"). Rules in `src/backend/services/signal-check.service.ts` and `src/backend/utils/transcript-events.ts`, fixed before looking at results. Reactions only go back `LOOKBACK_DAYS` (400), so most checks will read "too few" until a year or two of events has built up.
-- **Results-day brief** — board meetings are synced from NSE; at 19:00 IST the evening before a results meeting, Telegram gets the last quarter's numbers, the promises from the last call, older open promises, red flags, "what to watch" from recent filings, and 90 days of insider/deal activity.
-- **Price reactions** — the stock's move and NIFTY 50's move 1, 5 and 20 sessions after every filing, red flag, signal, FDA event and credit-rating action (2026-12-20: labelled upgrade / downgrade / reaffirm / watch_negative / …, one per rating letter), summarised by filing importance, flag severity and signal type. Returns compound NSE's adjusted previous close, so splits and bonuses don't distort them. Events filed after 15:30 IST are measured from that day's close; earlier or untimed events from the previous close. Red flags are measured from the transcript's NSE filing time.
+- **Price reactions** — the stock's move and NIFTY 50's move 1, 5 and 20 sessions after every filing, red flag, signal, FDA event and credit-rating action (2026-12-20: labelled upgrade / downgrade / reaffirm / watch_negative / …, one per rating letter), summarised by filing importance, flag severity and signal type. Returns compound NSE's adjusted previous close, so splits and bonuses don't distort them. Events filed after 15:30 IST are measured from that day's close; earlier or untimed events from the previous close. Red flags are measured from the transcript's NSE filing time. Prices come from NSE's daily market-wide price file (the `prices` step); per-company NSE history is fetched only for deep-tier and watched companies, within `REACTIONS_FETCH_MINUTES` (2026-12-21: the old per-company fetch took ~35 minutes at market-wide coverage and timed the daily job out)
 - **Results-day brief** — board meetings are synced from NSE; at 19:00 IST the evening before a results meeting, Telegram gets the last quarter's numbers, the promises from the last call, older open promises, red flags, "what to watch" from recent filings, 90 days of insider/deal activity, and the guidance in the last investor presentation (if filed in the last 120 days).
 
 - **Valuation** — market cap, P/E and EV/EBITDA from NSE closes, shares outstanding (paid-up capital ÷ face value) and trailing-12-month PAT/EBITDA, against the stock's own 2-year range and percentile. Uses only quarters filed by each date (no look-ahead). P/E shows n/a for a trailing loss. Sent with every new result.
@@ -274,8 +276,9 @@ Two-way bot on the same token as the alerts (webhook at `/api/telegram/webhook`,
 
 Tickers can be partial (`/val sun`, `/brief morepen`). The webhook and command menu are registered when the Render server starts.
 
-### Public company pages `/c/<ticker>` (off by default)
-2026-12-20. One server-rendered, indexable page per company, no sign-in, to bring in search traffic. **Off by default** (`PUBLIC_PAGES=1` on the backend and `NEXT_PUBLIC_PUBLIC_PAGES=1` on the frontend turn it on) until the data-rights question for NSE prices is settled.
+### Public company pages `/c/<ticker>`
+2026-12-20. One server-rendered, indexable page per company, no sign-in, to bring in search traffic. Needs both switches: `PUBLIC_PAGES=1` on the backend (Render) and `NEXT_PUBLIC_PUBLIC_PAGES=1` on the frontend (Vercel); with either off, `/c/<ticker>` is a 404. **On in production since 2026-12-21.** The pages carry no prices or price-derived figures; whether NSE allows the filings-derived figures publicly is still open (`docs/DATA_RIGHTS.md`).
+- On Vercel, add `NEXT_PUBLIC_PUBLIC_PAGES` as type **Config**, not Secret (a `NEXT_PUBLIC_` value is built into the browser code), for **Production**, then redeploy **without the build cache**: the value is fixed at build time, and robots.txt is built as a static file.
 - Only deep-tier companies with at least one analysed call have a page; any other ticker is a 404.
 - **Shown**: company name and sector; the latest overview (business, segments, growth catalysts with their quotes, risks, and any figures the number check couldn't find in the sources); the latest quarter's red flags (type, severity, evidence quote cut to 300 characters); guidance promises (quarter, category, quote cut to 300 characters, status); the management-quality composite per quarter; revenue, EBITDA, PAT and EPS per quarter from the results XBRL, with the filing date; promoter/FII/DII/MF/public shareholding % per quarter; links to the transcript PDFs and results XBRL files. Each page says "Source: company filings and EarningsLens analysis of the earnings call" and has a sign-up link.
 - **Left out on purpose**: NSE prices and everything computed from them (market cap, P/E, EV/EBITDA, valuation ranges, price reactions, moves vs NIFTY, 52-week high/low, price vs moving averages, Results Tracker / Market / Relative views), transcript text beyond the short quotes, forensic checks, fundamentals, scans, sentiment, insider trades and deals, Q&A history.
@@ -331,7 +334,8 @@ Also: `query_log` collection — every RAG query as a vector for semantic dedup.
 **`guidance_promises`** — extracted forward-looking commitments, status, resolution note  
 **`red_flags`** — flag type, severity, verbatim evidence per ticker + quarter  
 **`sector_narratives`** — cached sector theme analysis per sector + quarter  
-**`users`** — Clerk user ID + is_premium flag  
+**`users`** — Clerk user ID + is_premium flag (set by hand, no end date)  
+**`billing_orders`** — Razorpay orders: user, amount, days, test mode, status (`created`/`paid`), payment id, Premium end date (UTC)  
 **`user_companies`** — each user's companies: the free-tier limit and the alert emails  
 **`user_alert_prefs`** — per-user alert emails: on/off (default off), daily/weekly, Clerk email, last sent, unsubscribe token  
 **`daily_filings`** — scraped NSE/BSE announcements: title, category, importance score, AI insights, filing time, dedup'd by PDF URL  
@@ -502,6 +506,9 @@ npm run dev
 | `NSE_JOBS_HERE` | — | Set `1` to schedule the NSE jobs on the Render server instead of GitHub Actions |
 | `PUBLIC_PAGES` | — | Backend. Set `1` to serve `/api/public/*` for the public company pages; 404 otherwise |
 | `NEXT_PUBLIC_PUBLIC_PAGES` | — | Frontend. Set `1` to serve `/c/<ticker>` and list them in the sitemap; 404 otherwise. Needs `PUBLIC_PAGES=1` on the backend too |
+| `RAZORPAY_KEY_ID` / `RAZORPAY_KEY_SECRET` | — | Backend (Render). Razorpay API keys for the Premium payment; `rzp_test_…` keys = test mode, no money moves. Without them the Plan panel says payments aren't set up |
+| `PREMIUM_PRICE_INR` / `PREMIUM_DAYS` | `499` / `30` | Price of one Premium period in rupees, and its length in days |
+| `REACTIONS_FETCH_MINUTES` | `10` | Daily job: time the price-reaction step may spend fetching NSE history for deep and watched companies |
 | `USD_INR` / `EUR_INR` | `88` / `95` | Conversion for order values stated only in USD/EUR |
 | `TELEGRAM_ACCESS_TOKEN` | — | Telegram bot token for alerts and the bot |
 | `TELEGRAM_CHAT_ID` | — | Chat that receives alerts and may use the bot |
@@ -568,7 +575,9 @@ npm run eval:label       # Sample stored red flags/promises to label: -- --task 
    NEXT_PUBLIC_CLERK_SIGN_IN_URL=/sign-in
    NEXT_PUBLIC_CLERK_SIGN_UP_URL=/sign-up
    NEXT_PUBLIC_SENTRY_DSN=https://...
+   NEXT_PUBLIC_PUBLIC_PAGES=1   # type Config, Production; public company pages
    ```
+   A `NEXT_PUBLIC_` value is fixed when the site is built: after changing one, redeploy without the build cache.
 3. Deploy — Vercel gives you `earningslens.vercel.app`
 
 ### Backend — Render
@@ -581,6 +590,9 @@ npm run eval:label       # Sample stored red flags/promises to label: -- --task 
    NODE_ENV=production
    FRONTEND_URL=https://earningslens.vercel.app
    BACKEND_PUBLIC_URL=https://your-backend.onrender.com
+   PUBLIC_PAGES=1                  # public company pages API
+   RAZORPAY_KEY_ID=rzp_test_...     # Premium payments (test keys for the demo)
+   RAZORPAY_KEY_SECRET=...
    ```
 5. After first deploy, update `FRONTEND_URL` on Render to match your actual Vercel URL
 

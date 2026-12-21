@@ -27,9 +27,11 @@ sign-up is "public".
 
 ## Features added after this inventory (2026-12-20)
 
-- **Public company pages** (`/c/<ticker>`, off unless `PUBLIC_PAGES=1`): an explicit allowlist of filings-derived figures and EarningsLens's own analysis, quotes cut to 300 characters, no prices or price-derived fields (tested). AI-written overview text could still mention a price-derived figure in words; review a sample before turning it on.
+- **Public company pages** (`/c/<ticker>`, on in production since 2026-12-21): an explicit allowlist of filings-derived figures and EarningsLens's own analysis, quotes cut to 300 characters, no prices or price-derived fields (tested). AI-written overview text could still mention a price-derived figure in words; review a sample before turning it on.
 - **User alert emails**: filings-derived data and EarningsLens's own analysis only; no prices, valuations or price reactions.
 - **Peers, credit ratings, presentations, annual-report checks**: company filings and AI reading of them; no prices. Price reactions to rating actions and the signal check are price-based and stay behind sign-in like the rest.
+
+- **Premium payments** (Razorpay, demo, test mode): no market data involved.
 
 ## Options for the exchange data
 

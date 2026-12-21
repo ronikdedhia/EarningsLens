@@ -186,3 +186,42 @@ test('public routes are rate limited per IP', async () => {
     assert.equal((await fetch(`${base}/company/not!valid`, { headers: { 'x-forwarded-for': '203.0.113.8' } })).status, 404);
   });
 });
+
+// ── Frontend: meta description, sitemap, robots ───────────────────────────────
+
+test('metaDescription: overview text cut near 155 chars, fallback without an overview', async () => {
+  const { metaDescription } = await import('../src/frontend/public-pages');
+  const long = { name: 'ABC Ltd', ticker: 'ABC', overview: { business: 'ABC makes generic medicines for the US and Indian markets. '.repeat(5) } as never };
+  const d = metaDescription(long);
+  assert.ok(d.length <= 155 && d.endsWith('…'), d);
+  assert.match(metaDescription({ name: 'ABC Ltd', ticker: 'ABC', overview: null }), /^ABC Ltd \(ABC\): quarterly results/);
+});
+
+test('robots and sitemap: minimal when off, /c/ pages when on', async () => {
+  const realFetch = globalThis.fetch;
+  const robots = (await import('../src/app/robots')).default;
+  const sitemap = (await import('../src/app/sitemap')).default;
+  try {
+    let calls = 0;
+    globalThis.fetch = (async () => { calls++; return new Response(JSON.stringify({ tickers: ['ABC', 'M&M'] })); }) as typeof fetch;
+    delete process.env.NEXT_PUBLIC_PUBLIC_PAGES;
+    assert.deepEqual(robots(), { rules: { userAgent: '*', allow: '/' } });
+    assert.deepEqual((await sitemap()).map(e => e.url), ['https://earnings-lens.vercel.app/']);
+    assert.equal(calls, 0, 'no backend call while off');
+
+    process.env.NEXT_PUBLIC_PUBLIC_PAGES = '1';
+    const r = robots();
+    const rules = r.rules as { allow: string[]; disallow: string[] };
+    assert.ok(rules.allow.includes('/c/'));
+    for (const p of ['/research', '/company', '/scorecard', '/market', '/pipeline']) assert.ok(rules.disallow.includes(p), p);
+    assert.ok(!rules.disallow.some(p => '/c/ABC'.startsWith(p)), 'a disallow rule blocks /c/');
+    assert.equal(r.sitemap, 'https://earnings-lens.vercel.app/sitemap.xml');
+    assert.deepEqual((await sitemap()).map(e => e.url),
+      ['https://earnings-lens.vercel.app/', 'https://earnings-lens.vercel.app/c/ABC', 'https://earnings-lens.vercel.app/c/M%26M']);
+
+    globalThis.fetch = (async () => { throw new Error('down'); }) as typeof fetch;
+    assert.deepEqual((await sitemap()).map(e => e.url), ['https://earnings-lens.vercel.app/']);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});

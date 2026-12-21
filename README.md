@@ -30,6 +30,7 @@ EarningsLens ingests NSE-listed companies' earnings call transcripts, embeds the
 ```
 Browser (Next.js 14 App Router)
   ├── /              → Overview      (public)
+  ├── /c/<ticker>    → Public company page (public, off unless NEXT_PUBLIC_PUBLIC_PAGES=1)
   ├── /research      → Research      (auth required)
   ├── /sentiment     → Sentiment     (auth required)
   ├── /keywords      → Keywords      (auth required)
@@ -54,7 +55,8 @@ Express Backend (port 3001)
   ├── /api/diff           — quarter-over-quarter transcript diff
   ├── /api/sector         — sector narrative map
   ├── /api/daily-filings  — daily NSE filing scrape + digest
-  └── /api/quarters       — quarter index
+  ├── /api/quarters       — quarter index
+  └── /api/public         — public company pages (unauthenticated, off unless PUBLIC_PAGES=1)
         │
         ├── Turso (LibSQL)   — structured/relational data
         └── Qdrant           — vector embeddings + semantic search
@@ -227,6 +229,15 @@ Two-way bot on the same token as the alerts (webhook at `/api/telegram/webhook`,
 
 Tickers can be partial (`/val sun`, `/brief morepen`). The webhook and command menu are registered when the Render server starts.
 
+### Public company pages `/c/<ticker>` (off by default)
+2026-12-20. One server-rendered, indexable page per company, no sign-in, to bring in search traffic. **Off by default** (`PUBLIC_PAGES=1` on the backend and `NEXT_PUBLIC_PUBLIC_PAGES=1` on the frontend turn it on) until the data-rights question for NSE prices is settled.
+- Only deep-tier companies with at least one analysed call have a page; any other ticker is a 404.
+- **Shown**: company name and sector; the latest overview (business, segments, growth catalysts with their quotes, risks, and any figures the number check couldn't find in the sources); the latest quarter's red flags (type, severity, evidence quote cut to 300 characters); guidance promises (quarter, category, quote cut to 300 characters, status); the management-quality composite per quarter; revenue, EBITDA, PAT and EPS per quarter from the results XBRL, with the filing date; promoter/FII/DII/MF/public shareholding % per quarter; links to the transcript PDFs and results XBRL files. Each page says "Source: company filings and EarningsLens analysis of the earnings call" and has a sign-up link.
+- **Left out on purpose**: NSE prices and everything computed from them (market cap, P/E, EV/EBITDA, valuation ranges, price reactions, moves vs NIFTY, 52-week high/low, price vs moving averages, Results Tracker / Market / Relative views), transcript text beyond the short quotes, forensic checks, fundamentals, scans, sentiment, insider trades and deals, Q&A history.
+- The backend builds the response field by field from an allowlist (`src/backend/services/public.service.ts`, `buildPublicCompanyPage`); a test feeds it rows full of price fields and checks none come out.
+- Caching: the API sends `Cache-Control: public, s-maxage=3600, stale-while-revalidate=86400`; the page and sitemap revalidate hourly (ISR). The API allows each client IP a burst of 60 requests, refilled at 1 per second (in-process, per server).
+- `/sitemap.xml` lists `/c/<ticker>` for every eligible company and `/robots.txt` allows `/c/` and disallows the signed-in pages. With the feature off, the sitemap has only `/` and robots allows everything.
+
 ### Overview `/`
 - Company list grouped by sector with inline sentiment badge (latest quarter)
 - Stats bar: total companies · quarters processed · coverage %
@@ -302,7 +313,8 @@ Powered by **Clerk** (`@clerk/nextjs` v5).
 
 - `/` — public, no auth required
 - All other routes — inline Clerk sign-in component (no redirect)
-- Backend — every `/api` route requires a Clerk session token (`Authorization: Bearer`, attached by `src/frontend/api.ts`), except the read-only routes the public overview uses (`GET /api/companies`, `GET /api/insights/:ticker`, `GET /api/sentiment`) and the QStash-signed schedule/worker routes. See `src/backend/middleware/auth.ts`.
+- `/c/<ticker>` — public company pages, when turned on (see [Public company pages](#public-company-pages-cticker-off-by-default))
+- Backend — every `/api` route requires a Clerk session token (`Authorization: Bearer`, attached by `src/frontend/api.ts`), except the read-only routes the public overview uses (`GET /api/companies`, `GET /api/insights/:ticker`, `GET /api/sentiment`), the public company page routes (`GET /api/public/companies`, `GET /api/public/company/:ticker`, 404 unless `PUBLIC_PAGES=1`) and the QStash-signed schedule/worker routes. See `src/backend/middleware/auth.ts`.
 - Free users — 2 company limit in Coverage (enforced at API level, 402 response; the user id comes from the verified token)
 - Premium users — `is_premium = 1` in `users` table (Stripe integration pending)
 
@@ -423,6 +435,8 @@ npm run dev
 | `FIRECRAWL_NSE_DAILY_CAP` | `25` | Max NSE calls per day routed through Firecrawl |
 | `NSE_FIRECRAWL_FALLBACK` | — | Set `0` to disable the Firecrawl fallback |
 | `NSE_JOBS_HERE` | — | Set `1` to schedule the NSE jobs on the Render server instead of GitHub Actions |
+| `PUBLIC_PAGES` | — | Backend. Set `1` to serve `/api/public/*` for the public company pages; 404 otherwise |
+| `NEXT_PUBLIC_PUBLIC_PAGES` | — | Frontend. Set `1` to serve `/c/<ticker>` and list them in the sitemap; 404 otherwise. Needs `PUBLIC_PAGES=1` on the backend too |
 | `USD_INR` / `EUR_INR` | `88` / `95` | Conversion for order values stated only in USD/EUR |
 | `TELEGRAM_ACCESS_TOKEN` | — | Telegram bot token for alerts and the bot |
 | `TELEGRAM_CHAT_ID` | — | Chat that receives alerts and may use the bot |
@@ -551,6 +565,8 @@ npm run typecheck        # Typecheck backend and frontend
 | GET | `/api/market/signals?ticker=&days=` | Insider trades, SAST, pledges, deals |
 | GET | `/api/market/calendar` | Results board meetings, next 45 days |
 | POST | `/api/market/briefs/run` | Send results-day briefs (QStash-verified) |
+| GET | `/api/public/company/:ticker` | Public company page data, allowlisted fields only (no auth; 404 unless `PUBLIC_PAGES=1` and the company is deep tier with an analysed call) |
+| GET | `/api/public/companies` | Tickers that have a public page (no auth; 404 unless `PUBLIC_PAGES=1`) |
 | GET | `/api/company/profile?ticker=` | Overview, forensic checks, fundamentals and scans for one company |
 | GET | `/api/company/scans` | Every scan, its rule and its members |
 | GET | `/api/company/forensic` | Stored forensic flags across companies |

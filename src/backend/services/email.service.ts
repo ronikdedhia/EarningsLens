@@ -1,4 +1,4 @@
-async function brevoSend(to: string, subject: string, html: string): Promise<void> {
+async function brevoSend(to: string, subject: string, html: string, headers?: Record<string, string>): Promise<void> {
   const apiKey   = process.env.BREVO_API_KEY;
   const fromEmail = process.env.BREVO_FROM_EMAIL ?? 'noreply@earningslens.app';
   const fromName  = process.env.BREVO_FROM_NAME  ?? 'EarningsLens';
@@ -10,13 +10,15 @@ async function brevoSend(to: string, subject: string, html: string): Promise<voi
       to:          [{ email: to }],
       subject,
       htmlContent: html,
+      ...(headers ? { headers } : {}),
     }),
   });
   if (!res.ok) {
     const body = await res.text();
     throw new Error(`Brevo ${res.status}: ${body.slice(0, 200)}`);
   }
-  console.log(`[email] sent to ${to} — "${subject}"`);
+  // 2026-12-20: user alert emails go to users' own addresses; don't put those in the logs.
+  console.log(`[email] sent — "${subject}"`);
 }
 
 export async function sendEmail(subject: string, html: string): Promise<void> {
@@ -33,9 +35,18 @@ export async function sendNewsletterEmail(subject: string, html: string): Promis
   await brevoSend(to, subject, html);
 }
 
+/**
+ * 2026-12-20: to a given address (user alert emails). Throws when Brevo isn't configured, so the
+ * caller counts it as a failure instead of marking the email sent.
+ */
+export async function sendEmailTo(to: string, subject: string, html: string, headers?: Record<string, string>): Promise<void> {
+  if (!process.env.BREVO_API_KEY) throw new Error('BREVO_API_KEY not set');
+  await brevoSend(to, subject, html, headers);
+}
+
 // ── Email templates ───────────────────────────────────────────────────────────
 
-function base(body: string): string {
+export function base(body: string): string {
   return `
 <div style="font-family:system-ui,sans-serif;max-width:520px;margin:0 auto;
             background:#0f1117;color:#e2e8f0;padding:32px;border-radius:12px;">

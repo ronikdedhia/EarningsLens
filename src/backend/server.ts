@@ -36,6 +36,7 @@ import { registerBriefsSchedule } from './routes/keepalive.route';
 import { runDailyJobs, runEveningJobs } from './services/jobs.service';
 import { modelId } from './services/llm';
 import { telegramRouter } from './routes/telegram.route';
+import { alertsRouter } from './routes/alerts.route';
 import { registerWebhook, botStatus } from './services/bot.service';
 import { getSystemStats, getTodayQueryCount } from './services/turso.service';
 
@@ -74,6 +75,7 @@ app.use('/api/market',        marketRouter);
 app.use('/api/company',       companyRouter);
 app.use('/api/views',         viewsRouter);
 app.use('/api/telegram',      telegramRouter);
+app.use('/api/alerts',        alertsRouter);   // 2026-12-20: per-user alert emails
 
 app.get('/health', (_, res) => res.json({ status: 'ok' }));
 

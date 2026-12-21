@@ -17,6 +17,7 @@ import { refreshOverviews } from './overview.service';
 import { runDeepQueue, runBackfill } from './coverage.service';
 import { buildViews } from './market-views.service';
 import { snapshot, diff, formatStep, type StepCost } from './usage.service';
+import { sendUserAlerts } from './user-alerts.service';
 
 async function send(html: string | null) {
   if (!html) return;
@@ -40,6 +41,7 @@ export interface DailyJobsResult {
   forensic?:     number;   // companies with at least one forensic flag
   scans?:        number;   // scan matches across companies
   companies?:    number;
+  userAlerts?:   number;   // 2026-12-20: alert emails sent to users
   steps?:        StepCost[];   // 2026-12-15 (coverage plan, phase 0): time, NSE calls and Groq tokens per step
 }
 
@@ -180,6 +182,15 @@ export function runDailyJobs(targetDate?: string): Promise<DailyJobsResult> {
       const o = await refreshOverviews(Number(process.env.OVERVIEW_PER_DAY) || 2);
       for (const m of o.messages) await send(m);
       if (o.done.length) console.log('[jobs] overviews:', o.done.join(', '), `(${o.remaining} left)`);
+    });
+    // 2026-12-20: emails to users about their own companies, last, so they include what every step
+    // above stored. Off unless USER_ALERTS=1; only users who switched email on get one.
+    await step('user-alerts', 'alert emails to users who opted in', async () => {
+      if (process.env.USER_ALERTS !== '1') return;
+      const a = await sendUserAlerts();
+      result.userAlerts = a.sent;
+      console.log(`[jobs] user alerts: ${a.sent} sent, ${a.skipped} with nothing new, ${a.failures.length} failed`);
+      await send(failureNote('User alert emails', a.failures));
     });
 
     return result;

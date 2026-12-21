@@ -349,6 +349,20 @@ const CREATE_TABLES = [
     sources      TEXT NOT NULL DEFAULT '[]',
     generated_at TEXT NOT NULL DEFAULT (datetime('now'))
   )`,
+  // 2026-12-20: per-user alert emails (user-alerts.service.ts). Opt-in: email_enabled starts at 0.
+  // The user's companies are their user_companies rows. email is the verified Clerk primary address,
+  // read when alerts are switched on and cleared when they're off. unsubscribe_token is 32 random bytes (hex), used by the link in
+  // every email. Times are datetime('now') strings (UTC).
+  `CREATE TABLE IF NOT EXISTS user_alert_prefs (
+    clerk_user_id     TEXT PRIMARY KEY,
+    email             TEXT NOT NULL DEFAULT '',
+    email_enabled     INTEGER NOT NULL DEFAULT 0,
+    frequency         TEXT NOT NULL DEFAULT 'daily' CHECK (frequency IN ('daily','weekly')),
+    last_sent_at      TEXT,
+    unsubscribe_token TEXT NOT NULL UNIQUE,
+    created_at        TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at        TEXT NOT NULL DEFAULT (datetime('now'))
+  )`,
 ];
 
 // ── Migrations: add columns to existing tables ───────────────────────────────
@@ -386,6 +400,27 @@ const ADD_COLUMNS = [
   `ALTER TABLE quarter_index ADD COLUMN pruned_at TEXT`,
   // failed history loads; after 3 the company is marked loaded so it stops blocking the queue
   `ALTER TABLE companies ADD COLUMN backfill_tries INTEGER NOT NULL DEFAULT 0`,
+  // 2026-12-20: when a promise was resolved and when a shareholding quarter was first stored, so the
+  // user alert emails can tell what is new since the last one. Set by the triggers below.
+  `ALTER TABLE guidance_promises ADD COLUMN resolved_at TEXT`,
+  `ALTER TABLE shareholding ADD COLUMN created_at TEXT`,
+];
+// 2026-12-20: triggers instead of app code, so the Render server (which resolves promises on
+// ingestion) never writes a column that a not-yet-migrated database lacks. Rows from before this
+// keep NULL and never count as new. Must run after ADD_COLUMNS.
+const CREATE_TRIGGERS = [
+  `CREATE TRIGGER IF NOT EXISTS trg_promises_resolved_at
+   AFTER UPDATE OF status ON guidance_promises
+   WHEN NEW.status <> 'pending' AND NEW.status <> OLD.status
+   BEGIN
+     UPDATE guidance_promises SET resolved_at = datetime('now') WHERE id = NEW.id;
+   END`,
+  // Fires on the first insert only: saveShareholding's ON CONFLICT path is an UPDATE.
+  `CREATE TRIGGER IF NOT EXISTS trg_shareholding_created_at
+   AFTER INSERT ON shareholding
+   BEGIN
+     UPDATE shareholding SET created_at = datetime('now') WHERE ticker = NEW.ticker AND period_end = NEW.period_end;
+   END`,
 ];
 
 // price_reactions was first created with CHECK (event_type IN ('filing','red_flag','signal')).
@@ -475,6 +510,9 @@ async function main() {
     console.log('  ✓ rebuilt');
   }
 
+  console.log('\nCreating triggers...');
+  await runPipeline(CREATE_TRIGGERS);
+  console.log(`  ✓ ${CREATE_TRIGGERS.length} triggers (promise resolved_at, shareholding created_at)`);
   console.log('\nCreating indexes...');
   await runPipeline(CREATE_INDEXES);
   console.log('  ✓ indexes (daily_filings indexes included)');

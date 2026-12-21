@@ -1,5 +1,5 @@
 import { Router, Request, Response } from 'express';
-import { listCompanies, listCompaniesWithStatus, getSystemStats, registerQuarter, isQuarterIngested, addCompany, getCompany, getUserCompanyCount, isUserPremium, trackUserCompany } from '../services/turso.service';
+import { listCompanies, listCompaniesWithStatus, getSystemStats, registerQuarter, isQuarterIngested, addCompany, getCompany, companyLimitError, trackUserCompany } from '../services/turso.service';
 import { discoverPdfUrl } from '../services/concall-discovery.service';
 import { getCompanyInfoFromScreener, searchCompanies } from '../services/screener.service';
 import { getLastNQuarters } from '../utils/quarters';
@@ -168,8 +168,6 @@ router.post('/', async (req: Request, res: Response) => {
   return res.json({ ticker: t, created });
 });
 
-const FREE_COMPANY_LIMIT = 2;
-
 // POST /api/companies/add-and-discover — single-step: look up name → create → discover
 router.post('/add-and-discover', async (req: Request, res: Response) => {
   const { ticker } = req.body as { ticker?: string };
@@ -183,18 +181,8 @@ router.post('/add-and-discover', async (req: Request, res: Response) => {
 
   // Per-user company limit for free accounts
   if (userId) {
-    const [count, premium] = await Promise.all([
-      getUserCompanyCount(userId),
-      isUserPremium(userId),
-    ]);
-    if (!premium && count >= FREE_COMPANY_LIMIT) {
-      return res.status(402).json({
-        error: `Free accounts can track up to ${FREE_COMPANY_LIMIT} companies. Upgrade to Premium for unlimited coverage.`,
-        limitReached: true,
-        count,
-        limit: FREE_COMPANY_LIMIT,
-      });
-    }
+    const limit = await companyLimitError(userId);
+    if (limit) return res.status(402).json(limit);
   }
 
   // Block if already in DB

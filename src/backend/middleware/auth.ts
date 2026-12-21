@@ -8,6 +8,9 @@ const PUBLIC_GET: RegExp[] = [
   /^\/companies$/,
   /^\/insights\/[^/]+$/,
   /^\/sentiment$/,
+  // 2026-12-20: the unsubscribe link in user alert emails (the token is the credential).
+  // Only this path: the rest of /alerts is per user.
+  /^\/alerts\/unsubscribe$/,
   // The Scorecard's numbers and calendar are exchange data, but keep them behind
   // sign-in like the other research pages.
 ];

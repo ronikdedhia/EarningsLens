@@ -404,6 +404,38 @@ export async function trackUserCompany(clerkUserId: string, ticker: string): Pro
     args: [clerkUserId, ticker],
   });
 }
+export const FREE_COMPANY_LIMIT = 2;
+/**
+ * 2026-12-20: the free-tier rule in one place, for Coverage (add-and-discover) and the alerts
+ * watchlist. null when the user may track another company, otherwise the 402 response body.
+ */
+export async function companyLimitError(clerkUserId: string): Promise<null | { error: string; limitReached: true; count: number; limit: number }> {
+  const [count, premium] = await Promise.all([getUserCompanyCount(clerkUserId), isUserPremium(clerkUserId)]);
+  if (premium || count < FREE_COMPANY_LIMIT) return null;
+  return {
+    error: `Free accounts can track up to ${FREE_COMPANY_LIMIT} companies. Upgrade to Premium for unlimited coverage.`,
+    limitReached: true,
+    count,
+    limit: FREE_COMPANY_LIMIT,
+  };
+}
+/** 2026-12-20: the user's companies (their alerts watchlist), oldest first. */
+export async function listUserCompanies(clerkUserId: string): Promise<Array<{ ticker: string; name: string; sector: string; addedAt: string }>> {
+  const { rows } = await db().execute({
+    sql: `SELECT uc.ticker, COALESCE(c.name, uc.ticker) AS name, COALESCE(c.sector, '') AS sector, uc.added_at
+          FROM user_companies uc LEFT JOIN companies c ON c.ticker = uc.ticker
+          WHERE uc.clerk_user_id = ? ORDER BY uc.added_at, uc.ticker`,
+    args: [clerkUserId],
+  });
+  return rows.map(r => ({ ticker: String(r.ticker), name: String(r.name), sector: String(r.sector), addedAt: String(r.added_at) }));
+}
+export async function untrackUserCompany(clerkUserId: string, ticker: string): Promise<boolean> {
+  const res = await db().execute({
+    sql: 'DELETE FROM user_companies WHERE clerk_user_id = ? AND ticker = ?',
+    args: [clerkUserId, ticker],
+  });
+  return res.rowsAffected > 0;
+}
 
 // ── Management Quality ────────────────────────────────────────────────────────
 

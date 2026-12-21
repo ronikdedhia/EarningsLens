@@ -187,7 +187,7 @@ export default function ManageCompanies() {
           <div className="space-y-3">
             <div className="rounded-xl px-4 py-3 text-sm"
               style={{ background: 'rgba(245,158,11,0.06)', border: '1px solid rgba(245,158,11,0.2)', color: '#fbbf24' }}>
-              <strong>{company.ticker}</strong> — {company.name} is already in your coverage universe. Use the Research tab to query it.
+              <strong>{company.ticker}</strong> — {company.name} is already in your coverage universe. Use the Research tab to query it, or add it to your companies under Alerts below.
             </div>
             <button onClick={reset} className="text-xs" style={{ color: 'rgba(255,255,255,0.3)' }}>Search again</button>
           </div>

@@ -26,6 +26,9 @@ router.get('/profile', safe(async (req: Request, res: Response) => {
   const [fInput, sInput, stored, overview] = await Promise.all([
     forensicInputFor(t, company.sector), scanInputFor(t), listForensicFlags(t), getOverview(t),
   ]);
+  // 2026-12-20: the annual-report figures behind the RPT / contingent-liability checks, latest 2 years
+  // (null for lenders and insurers: these checks don't run for them and their reports aren't read)
+  const annualReports = fInput.financial ? null : (fInput.annualReports ?? []).slice(0, 2);
   const forensic = forensicChecks(fInput);
   const firstSeen = new Map(stored.map(s => [s.checkId, s.firstSeen]));
   const scans = evaluateScans(t, sInput);
@@ -37,6 +40,7 @@ router.get('/profile', safe(async (req: Request, res: Response) => {
       flags: forensic.flags.map(f => ({ ...f, label: FORENSIC_CHECKS[f.checkId]?.label ?? f.checkId, firstSeen: firstSeen.get(f.checkId) ?? null })),
       notChecked: forensic.notChecked.map(id => FORENSIC_CHECKS[id]?.label ?? id),
       checks: Object.entries(FORENSIC_CHECKS).map(([id, c]) => ({ id, ...c })),
+      annualReports,
     },
     scans: {
       matches: scans.matches.map(m => ({ ...m, label: SCANS.find(s => s.id === m.scan)?.label ?? m.scan })),

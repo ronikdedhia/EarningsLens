@@ -4,16 +4,18 @@ import { escapeHtml } from './telegram.service';
 import { crore, prevQuarterEnd } from './financials.service';
 import { listFinancials, latestPledge, type FinancialRow } from './market-store.service';
 import { listShareholding, type ShareholdingRow } from './shareholding.service';
-import { chooseBasis, ttmAt, debtOf, latestBalanceSheet } from './fundamentals.service';
+import { chooseBasis, ttmAt, debtOf, latestBalanceSheet, FINANCIAL_SECTOR } from './fundamentals.service';
 import { pledgeState, type PledgeState } from './scans.service';
 import { istDate, addDays } from './nse.service';
+import { listAnnualReports, type AnnualReportFacts } from './annual-report.service';
 
 // 2026-12-14: forensic accounting checks on what companies actually file, next to the
 // transcript red flags (redflags.graph.ts reads what management SAYS; this reads the numbers).
 // Every check is a fixed rule on the results XBRL (balance sheet and cash flow come with the
 // Q2 and Q4 filings), the shareholding pattern, the pledge snapshot and the filings feed.
-// Not covered: contingent liabilities and related-party transactions. They sit in the annual
-// report's notes, which no machine-readable filing carries.
+// 2026-12-20: related-party transactions and contingent liabilities sit in the annual report's
+// notes, which no machine-readable filing carries; annual-report.service.ts reads them from the PDF
+// and the four annual-report checks below use only the figures found printed in it.
 
 export type Severity = 'Low' | 'Medium' | 'High';
 
@@ -31,6 +33,7 @@ export interface ForensicInput {
   filings:   Array<{ date: string; title: string }>;
   financial: boolean;             // bank / NBFC / insurer: working-capital and cash/debt checks don't apply
   today:     string;
+  annualReports?: AnnualReportFacts[];   // 2026-12-20: read from the annual report PDFs (any order)
 }
 
 export const FORENSIC_CHECKS: Record<string, { label: string; rule: string }> = {
@@ -46,6 +49,13 @@ export const FORENSIC_CHECKS: Record<string, { label: string; rule: string }> = 
   promoter_pledge:        { label: 'Promoter pledge',              rule: '10%+ of promoter shares pledged (High at 25%, or when rising)' },
   promoter_stake_fall:    { label: 'Promoter stake falling',       rule: 'Promoter holding down 2+ pp over four quarters (High at 5 pp)' },
   auditor_exit:           { label: 'Auditor resigned',             rule: 'An auditor resignation filed in the last 12 months' },
+  // 2026-12-20: from the latest annual report's notes (annual-report.service.ts). Only figures found
+  // printed in the note count; revenue and net worth are the same year's, on the same basis
+  // (consolidated or standalone), from the results XBRL. Not run for lenders and insurers.
+  rpt_trade:              { label: 'Related-party trade',          rule: 'Sales plus purchases of goods and services with related parties 10%+ of revenue for the year of the latest annual report (High at 25%). With a consolidated note, transactions with subsidiaries (wholly owned or not) are left out: they are eliminated on consolidation' },
+  rpt_loans:              { label: 'Loans and guarantees to related parties', rule: 'Loans, advances and guarantees given to related parties other than subsidiaries 5%+ of net worth at that year-end (High at 10%); year-end balances where the note gives them, else the amounts given in the year' },
+  contingent_liabilities: { label: 'Large contingent liabilities', rule: 'Contingent liabilities (claims not acknowledged as debts, tax disputes, guarantees; not commitments) 25%+ of net worth at the year-end of the latest annual report (High at 50%)' },
+  contingent_jump:        { label: 'Contingent liabilities jumped', rule: 'Contingent liabilities up 50%+ from the previous year\'s annual report, same basis' },
 };
 
 const RANK: Record<Severity, number> = { Low: 1, Medium: 2, High: 3 };
@@ -161,6 +171,8 @@ export function forensicChecks(i: ForensicInput): { flags: ForensicFlag[]; notCh
     if (d <= -2) add('promoter_stake_fall', d <= -5 ? 'High' : 'Medium', `Promoter holding ${yearAgo.promoter.toFixed(2)}% → ${cur.promoter.toFixed(2)}% (${yearAgo.periodEnd} → ${cur.periodEnd})`, cur.periodEnd);
   }
 
+  annualReportChecks(i, add, checked);
+
   checked.add('auditor_exit');
   const since = addDays(i.today, -365);
   const exit = i.filings.find(f => f.date >= since && /auditor/i.test(f.title) && /resign|cessation|ceased/i.test(f.title));
@@ -168,6 +180,65 @@ export function forensicChecks(i: ForensicInput): { flags: ForensicFlag[]; notCh
 
   flags.sort((a, b) => RANK[b.severity] - RANK[a.severity]);
   return { flags, notChecked: Object.keys(FORENSIC_CHECKS).filter(k => !checked.has(k)) };
+}
+
+const fyEnd = (fy: number) => `${fy}-03-31`;   // Indian fiscal year; December year-ends find no balance sheet and stay not checked
+
+/** The four annual-report checks. A missing report, note, revenue or net worth leaves a check not checked. */
+function annualReportChecks(i: ForensicInput, add: (id: string, s: Severity, d: string, p?: string) => void, checked: Set<string>) {
+  if (i.financial) return;
+  const reports = (i.annualReports ?? []).filter(r => r.status === 'done').sort((a, b) => b.fiscalYear - a.fiscalYear);
+  const ar = reports[0];
+  if (!ar) return;
+  const end = fyEnd(ar.fiscalYear);
+  const at = (basis: string) => {
+    const byEnd = new Map(i.rows.filter(r => r.basis === basis).map(r => [r.periodEnd, r]));
+    const equity = byEnd.get(end)?.statements?.equity;
+    return { revenue: ttmAt(byEnd, end, r => r.revenue), equity: equity != null && equity > 0 ? equity : null };
+  };
+  const fy = `FY${ar.fiscalYear}`;
+
+  if (ar.rpt) {
+    const { revenue, equity } = at(ar.rpt.basis);
+    const items = ar.rpt.items.filter(x => x.verified);
+    const isSub = (x: { relationship: string }) => x.relationship === 'subsidiary' || x.relationship === 'wholly_owned_subsidiary';
+    const basis = ar.rpt.basis.toLowerCase();
+    if (revenue && revenue > 0) {
+      checked.add('rpt_trade');
+      const trade = items.filter(x => (x.type === 'sales' || x.type === 'purchases') && !x.closingBalance && !(ar.rpt!.basis === 'Consolidated' && isSub(x)))
+        .reduce((a, x) => a + x.amount, 0);
+      const share = (trade / revenue) * 100;
+      if (share >= 10) add('rpt_trade', share >= 25 ? 'High' : 'Medium', `Related-party sales and purchases ${crore(trade)} are ${pct(share)} of ${fy} revenue ${crore(revenue)} (${basis} annual report, PDF p. ${ar.rpt.pages.join(', ')})`, end);
+    }
+    if (equity) {
+      checked.add('rpt_loans');
+      const lent = items.filter(x => (x.type === 'loans_given' || x.type === 'guarantees_given') && !isSub(x));
+      // per type: year-end balances when the note gives any, else the year's amounts
+      const sum = (type: string) => {
+        const rows = lent.filter(x => x.type === type);
+        const pick = rows.some(x => x.closingBalance) ? rows.filter(x => x.closingBalance) : rows;
+        return pick.reduce((a, x) => a + x.amount, 0);
+      };
+      const total = sum('loans_given') + sum('guarantees_given');
+      const share = (total / equity) * 100;
+      if (share >= 5) add('rpt_loans', share >= 10 ? 'High' : 'Medium', `Loans, advances and guarantees to related parties other than subsidiaries ${crore(total)} are ${pct(share)} of net worth ${crore(equity)} (${end}, ${basis} annual report)`, end);
+    }
+  }
+
+  const cl = ar.contingent;
+  if (cl?.total != null) {
+    const { equity } = at(cl.basis);
+    if (equity) {
+      checked.add('contingent_liabilities');
+      const share = (cl.total / equity) * 100;
+      if (share >= 25) add('contingent_liabilities', share >= 50 ? 'High' : 'Medium', `Contingent liabilities ${crore(cl.total)} are ${pct(share)} of net worth ${crore(equity)} (${end}, ${cl.basis.toLowerCase()} annual report, PDF p. ${cl.pages.join(', ')})`, end);
+    }
+    const prev = reports.find(r => r.fiscalYear === ar.fiscalYear - 1)?.contingent;
+    if (prev?.total != null && prev.basis === cl.basis) {
+      checked.add('contingent_jump');
+      if (prev.total > 0 && cl.total >= 1.5 * prev.total) add('contingent_jump', 'Medium', `Contingent liabilities ${crore(prev.total)} → ${crore(cl.total)} (FY${ar.fiscalYear - 1} → ${fy}), +${pct((cl.total / prev.total - 1) * 100)}`, end);
+    }
+  }
 }
 
 /** New flags, and flags whose severity went up, compared with what was stored. */
@@ -201,15 +272,13 @@ export async function listForensicFlags(ticker?: string): Promise<StoredForensic
   }));
 }
 
-const FINANCIAL_SECTOR = /bank|financ|nbfc|insur|lending|capital market/i;
-
 export async function forensicInputFor(ticker: string, sector: string, today = istDate(new Date())): Promise<ForensicInput> {
-  const [rows, holdings, pledge, filings] = await Promise.all([
-    listFinancials(ticker), listShareholding(ticker), latestPledge(ticker), getDailyFilings({ ticker, limit: 500 }),
+  const [rows, holdings, pledge, filings, annualReports] = await Promise.all([
+    listFinancials(ticker), listShareholding(ticker), latestPledge(ticker), getDailyFilings({ ticker, limit: 500 }), listAnnualReports(ticker),
   ]);
   return {
     rows, holdings, pledge: pledgeState(pledge), today, financial: FINANCIAL_SECTOR.test(sector),
-    filings: filings.map(f => ({ date: f.filingDate, title: f.title })),
+    filings: filings.map(f => ({ date: f.filingDate, title: f.title })), annualReports,
   };
 }
 

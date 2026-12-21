@@ -349,6 +349,23 @@ const CREATE_TABLES = [
     sources      TEXT NOT NULL DEFAULT '[]',
     generated_at TEXT NOT NULL DEFAULT (datetime('now'))
   )`,
+  // 2026-12-20: related-party transactions and contingent liabilities read from each annual report
+  // (annual-report.service.ts), one row per company and fiscal year (end year). rpt / contingent are
+  // JSON: basis, unit, PDF pages, items in full rupees with quotes and verified flags.
+  `CREATE TABLE IF NOT EXISTS annual_report_facts (
+    ticker       TEXT NOT NULL,
+    fiscal_year  INTEGER NOT NULL,
+    pdf_url      TEXT NOT NULL,
+    filed_date   TEXT NOT NULL DEFAULT '',
+    status       TEXT NOT NULL CHECK (status IN ('done','no_notes','failed')),
+    note         TEXT NOT NULL DEFAULT '',     -- why a note is missing, or the error
+    rpt          TEXT,
+    contingent   TEXT,
+    chars_sent   INTEGER NOT NULL DEFAULT 0,   -- characters sent to the model
+    tries        INTEGER NOT NULL DEFAULT 1,
+    extracted_at TEXT NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY (ticker, fiscal_year)
+  )`,
 ];
 
 // ── Migrations: add columns to existing tables ───────────────────────────────

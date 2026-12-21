@@ -185,7 +185,8 @@ API: `GET /api/market/reactions/summary`, `/reactions`, `/financials?ticker=`, `
 ### Company `/company` ✦ NEW
 One page per company (2026-12-14):
 - **Business overview and growth catalysts** — written by the main Groq model from the latest earnings call (prepared remarks first, up to `OVERVIEW_MAX_WINDOWS` parts), the filed results, the computed fundamentals and the last 120 days of important filings. The previous page is fed back in, so each catalyst is marked new, continuing, changed or dropped. Rebuilt by the 16:00 job after a new call is ingested (`OVERVIEW_PER_DAY`, default 2), with a Telegram note listing the catalysts; **Rebuild** on the page does it now. Quotes are kept so figures can be checked.
-- **Forensic checks** — fixed accounting rules on what the company files, next to the transcript-based red flags: operating cash flow vs profit, receivable and inventory days vs a year earlier, other income as a share of profit, recurring "exceptional" items, cash and borrowings held together, a debt jump, share-count dilution, goodwill vs equity, promoter pledge, promoter stake falling, auditor resignation. Balance sheet and cash flow come from the Q2/Q4 results XBRL (`quarterly_financials.statements`). Working-capital and cash/debt checks are skipped for lenders and insurers. Not covered: contingent liabilities and related-party transactions (annual report notes only). New or worse Medium/High flags go to Telegram.
+- **Forensic checks** — fixed accounting rules on what the company files, next to the transcript-based red flags: operating cash flow vs profit, receivable and inventory days vs a year earlier, other income as a share of profit, recurring "exceptional" items, cash and borrowings held together, a debt jump, share-count dilution, goodwill vs equity, promoter pledge, promoter stake falling, auditor resignation. Balance sheet and cash flow come from the Q2/Q4 results XBRL (`quarterly_financials.statements`). Working-capital and cash/debt checks are skipped for lenders and insurers. New or worse Medium/High flags go to Telegram.
+- **Annual-report checks** (2026-12-20) — related-party transactions and contingent liabilities, which only the annual report's notes carry. The 16:00 job finds the annual report among the stored NSE announcements of deep and covered companies (subjects like "Annual Report", "Reg. 34 (1) Annual Report"; not newspaper ads, BRSR or secretarial reports), downloads the PDF, and finds the related-party note (Ind AS 24) and the contingent liabilities note by text search, consolidated statements first. Only those pages go to the main Groq model (`ANNUAL_REPORT_MAX_CHARS` per report, `ANNUAL_REPORTS_PER_RUN` reports a run), which copies the current-year figures with a quote each. Figures not printed on those pages are dropped; the unit (₹ crore / lakh / million) comes from the note's headers and figures are stored in rupees. Four checks: related-party sales and purchases 10%+ of revenue (High 25%; subsidiaries left out of a consolidated note, since they're eliminated), loans and guarantees to related parties other than subsidiaries 5%+ of net worth (High 10%), contingent liabilities 25%+ of net worth (High 50%), contingent liabilities up 50%+ on the previous year's report. Revenue and net worth are the same fiscal year's, same basis, from the results XBRL; anything missing is "not checked". Not run for lenders and insurers. The Company page shows the figures with their quotes and links to the PDF pages. Only NSE announcements are searched (no annual-reports listing endpoint), and a fiscal year is assumed to end on 31 March.
 - **Fundamentals** — quarter and TTM growth, TTM EBITDA margin change, ROCE (TTM EBIT ÷ equity + debt), debt/equity and its change, CWIP ÷ fixed assets, and price vs its 50/200-day averages and 52-week high. Never mixes standalone and consolidated figures.
 - **Scans** the company is in.
 
@@ -282,6 +283,7 @@ Also: `query_log` collection — every RAG query as a vector for semantic dedup.
 **`price_reactions`** — 1/5/20-session stock and NIFTY returns after each filing, red flag, signal and FDA event  
 **`quarterly_financials`** — revenue, EBITDA, PAT, EPS, shares, debt, cash per quarter and basis, from results XBRL; `statements` (JSON) holds the rest of the balance sheet and the year-to-date cash flow from Q2/Q4 filings  
 **`forensic_flags`** — current forensic flag per company and check, with first-seen date  
+**`annual_report_facts`** — related-party transactions and contingent liabilities per company and fiscal year, from the annual report PDF: basis, unit, PDF pages, figures in rupees with quotes and verified flags; status (`done` / `no_notes` / `failed`, retried up to 3 times)  
 **`scan_members`** — companies in each fundamental/holdings scan at the last run, with since date  
 **`company_overviews`** — LLM business overview and growth catalysts per company, with the call quarter it came from  
 **`scan_history`** — scan entries and exits over time (the Saturday digest)  
@@ -322,7 +324,7 @@ NSE blocks Render's servers (HTTP 403 since 2026-11-18), so the NSE jobs run on 
 
 | Time (IST) | Job | What it does |
 |------------|-----|--------------|
-| Daily 16:00 | `daily` | Filings, signals, results, FDA, orders, shareholding, prices (all market-wide), analysis catch-up, price reactions, forensic checks, scans, views, history for new companies (10 min), deep queue, company overviews |
+| Daily 16:00 | `daily` | Filings, signals, results, FDA, orders, shareholding, prices (all market-wide), analysis catch-up, price reactions, forensic checks, scans, views, history for new companies (10 min), deep queue, company overviews, new annual reports (`annual-reports` step; looks back 180 days of filings in May–October, 30 days otherwise, and reads a PDF only for a report not read yet) |
 | Saturday 09:00 | `weekly` | Saturday digest; Qdrant upkeep |
 | On demand | `coverage` | Adds companies (`-f seed="nifty500:listed nifty50:deep"`, or `all:listed` for every NSE equity) and loads their history for up to 40 min. Re-run until `/coverage` shows nothing left to load. `gh workflow run jobs.yml -f job=coverage -f seed="…"` |
 | Once | `backfill-checks` | `db:init`, then re-reads every results XBRL (balance sheet + cash flow), 8 quarters of shareholding, announcement tags on stored filings, and a silent first forensic/scan run. `gh workflow run jobs.yml -f job=backfill-checks` |
@@ -409,6 +411,8 @@ npm run dev
 | `ANALYSIS_CATCHUP_PER_DAY` | `3` | Quarters the daily job analyses when promises/red flags are missing |
 | `OVERVIEW_PER_DAY` | `2` | Company overviews the daily job rebuilds after new calls (about 5 Groq calls each) |
 | `OVERVIEW_MAX_WINDOWS` | `4` | Transcript parts an overview reads (prepared remarks first) |
+| `ANNUAL_REPORTS_PER_RUN` | `1` | Annual reports the daily job reads per run (2 Groq calls each; `0` turns it off) |
+| `ANNUAL_REPORT_MAX_CHARS` | `16000` | Characters of an annual report sent to the model (the related-party and contingent liabilities notes only) |
 | `DEEP_PER_DAY` | `1` | New deep-coverage companies whose last 4 transcripts the daily job ingests |
 | `FILING_CLASSIFY_PER_RUN` | `300` | Filings the model classifies per run (after the rules; listed-tier filings never) |
 | `FILING_SUMMARIES_PER_DAY` | `40` | Filing PDFs summarised per run (deep: importance 3+, covered: 4+) |
@@ -551,7 +555,7 @@ npm run typecheck        # Typecheck backend and frontend
 | GET | `/api/market/signals?ticker=&days=` | Insider trades, SAST, pledges, deals |
 | GET | `/api/market/calendar` | Results board meetings, next 45 days |
 | POST | `/api/market/briefs/run` | Send results-day briefs (QStash-verified) |
-| GET | `/api/company/profile?ticker=` | Overview, forensic checks, fundamentals and scans for one company |
+| GET | `/api/company/profile?ticker=` | Overview, forensic checks (with the annual-report figures behind them), fundamentals and scans for one company |
 | GET | `/api/company/scans` | Every scan, its rule and its members |
 | GET | `/api/company/forensic` | Stored forensic flags across companies |
 | POST | `/api/company/overview/refresh` | Rebuild one company's overview now (Groq) |

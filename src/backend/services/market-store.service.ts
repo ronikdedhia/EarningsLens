@@ -1,6 +1,7 @@
 import type { InStatement } from '@libsql/client';
 import { db } from './turso.service';
 import type { DailyBar } from './nse.service';
+import { toneEvents, promiseEvents, type ToneInput, type PromiseInput, type TranscriptEvent } from '../utils/transcript-events';
 
 // Tables are created by scripts/init-db.ts.
 
@@ -74,7 +75,8 @@ export async function getPriceBars(ticker: string, fromIso: string): Promise<Dai
 
 // ── Events that need a price reaction ─────────────────────────────────────────
 
-export type EventType = 'filing' | 'red_flag' | 'signal' | 'fda';
+// tone, promises (2026-12-20): transcript-level events, see utils/transcript-events.ts
+export type EventType = 'filing' | 'red_flag' | 'signal' | 'fda' | 'tone' | 'promises';
 
 export interface MarketEvent {
   type:     EventType;
@@ -95,7 +97,7 @@ function splitTimestamp(ts: unknown): { date: string; minutes: number | null } |
 /** Events since `sinceIso` that don't yet have a complete (20-day) reaction. */
 export async function listEventsNeedingReaction(sinceIso: string): Promise<MarketEvent[]> {
   const done = `SELECT event_id FROM price_reactions WHERE event_type = ? AND complete = 1`;
-  const [filings, flags, signals, fda] = await Promise.all([
+  const [filings, flags, signals, fda, toneRows, promiseRows, transcriptDone] = await Promise.all([
     db().execute({
       sql: `SELECT id, ticker, filing_date, filed_at, importance, filing_cat FROM daily_filings
             WHERE filing_date >= ? AND id NOT IN (${done})`,
@@ -119,6 +121,21 @@ export async function listEventsNeedingReaction(sinceIso: string): Promise<Marke
             WHERE event_date >= ? AND id NOT IN (${done})`,
       args: [sinceIso, 'fda'],
     }).catch(() => ({ rows: [] as Array<Record<string, unknown>> })),   // table absent before db:init
+    // Every scored call, not only recent ones: a call's tone change needs the call before it.
+    db().execute(`SELECT s.ticker, s.quarter, qi.fiscal_year, qi.transcript_filed_at, s.sentiment_label,
+                         SUM(s.sentiment_score) AS sum_score, COUNT(*) AS n
+                  FROM sentiment_scores s JOIN quarter_index qi ON qi.ticker = s.ticker AND qi.quarter = s.quarter
+                  WHERE qi.transcript_filed_at IS NOT NULL
+                  GROUP BY s.ticker, s.quarter, s.sentiment_label`),
+    db().execute({
+      sql: `SELECT gp.ticker, gp.resolved_in_quarter AS quarter, gp.status, qi.transcript_filed_at
+            FROM guidance_promises gp
+            JOIN quarter_index qi ON qi.ticker = gp.ticker AND qi.quarter = gp.resolved_in_quarter
+            WHERE gp.status IN ('delivered', 'partial', 'missed') AND qi.transcript_filed_at >= ?`,
+      args: [sinceIso],
+    }),
+    db().execute(`SELECT event_type, event_id FROM price_reactions
+                  WHERE event_type IN ('tone', 'promises') AND complete = 1`),
   ]);
 
   const events: MarketEvent[] = [];
@@ -152,6 +169,24 @@ export async function listEventsNeedingReaction(sinceIso: string): Promise<Marke
       label: String(r.event_type), category: String(r.source ?? ''),
     });
   }
+  // Transcript events have computed ids, so "already complete" is checked here rather than in SQL.
+  const doneIds = new Set(transcriptDone.rows.map(r => `${r.event_type}|${Number(r.event_id)}`));
+  const transcript = (type: 'tone' | 'promises', list: TranscriptEvent[]) => {
+    for (const e of list) {
+      const ts = splitTimestamp(e.filedAt);
+      if (!ts || ts.date < sinceIso || doneIds.has(`${type}|${e.id}`)) continue;
+      events.push({ type, id: e.id, ticker: e.ticker, date: ts.date, minutes: ts.minutes, label: e.label, category: e.category });
+    }
+  };
+  transcript('tone', toneEvents(toneRows.rows.map(r => ({
+    ticker: String(r.ticker), quarter: String(r.quarter), fiscalYear: Number(r.fiscal_year),
+    filedAt: String(r.transcript_filed_at), label: r.sentiment_label as ToneInput['label'],
+    sumScore: Number(r.sum_score), n: Number(r.n),
+  }))));
+  transcript('promises', promiseEvents(promiseRows.rows.map(r => ({
+    ticker: String(r.ticker), quarter: String(r.quarter), filedAt: String(r.transcript_filed_at),
+    status: r.status as PromiseInput['status'],
+  }))));
   return events;
 }
 
@@ -186,17 +221,18 @@ export async function upsertReaction(r: ReactionRow): Promise<void> {
   });
 }
 
-export async function listReactions(opts: { ticker?: string; eventType?: EventType } = {}): Promise<ReactionRow[]> {
+/** limit (2026-12-20): the signal check reads every measured event, not the latest 5,000. */
+export async function listReactions(opts: { ticker?: string; eventType?: EventType; limit?: number } = {}): Promise<ReactionRow[]> {
   const where: string[] = [];
-  const args: string[] = [];
+  const args: Array<string | number> = [];
   if (opts.ticker)    { where.push('ticker = ?');     args.push(opts.ticker); }
   if (opts.eventType) { where.push('event_type = ?'); args.push(opts.eventType); }
   const { rows } = await db().execute({
     sql: `SELECT event_type, event_id, ticker, event_date, label, category, base_date,
                  ret_1d, ret_5d, ret_20d, nifty_1d, nifty_5d, nifty_20d, complete
           FROM price_reactions ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
-          ORDER BY event_date DESC LIMIT 5000`,
-    args,
+          ORDER BY event_date DESC LIMIT ?`,
+    args: [...args, Math.max(1, Math.floor(opts.limit ?? 5000))],
   });
   const n = (v: unknown) => (v == null ? null : Number(v));
   return rows.map(r => ({

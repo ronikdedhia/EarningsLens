@@ -2,6 +2,7 @@ import { Router, Request, Response } from 'express';
 import { qstashVerify } from '../middleware/qstash';
 import { listReactions, listFinancials, listSignals, listBoardMeetings, type EventType } from '../services/market-store.service';
 import { summarize } from '../services/reactions.service';
+import { checkSignals } from '../services/signal-check.service';
 import { buildQuarterViews, relevantPromises } from '../services/financials.service';
 import { getPromises } from '../services/turso.service';
 import { istDate, addDays } from '../services/nse.service';
@@ -13,7 +14,8 @@ import { listFdaEvents, listOrders, orderSummary, FDA_LABELS, isBadFda } from '.
 const router = Router();
 
 const ticker = (req: Request) => (req.query.ticker as string | undefined)?.trim().toUpperCase() || undefined;
-const EVENT_TYPES = new Set(['filing', 'red_flag', 'signal', 'fda']);
+const EVENT_TYPES = new Set(['filing', 'red_flag', 'signal', 'fda', 'tone', 'promises']);
+const SIGNAL_CHECK_MAX_ROWS = 100_000;
 
 // GET /api/market/reactions/summary[?ticker=X] — average move after each kind of event
 router.get('/reactions/summary', async (req: Request, res: Response) => {
@@ -21,10 +23,17 @@ router.get('/reactions/summary', async (req: Request, res: Response) => {
   return res.json({ buckets: summarize(rows), events: rows.length });
 });
 
-// GET /api/market/reactions?ticker=X[&type=filing|red_flag|signal]
+// GET /api/market/reactions/check[?ticker=X] — is each kind of event's average move more than noise?
+// (signal-check.service.ts: one observation per company and date, block means, t-stat, both halves)
+router.get('/reactions/check', async (req: Request, res: Response) => {
+  const rows = await listReactions({ ticker: ticker(req), limit: SIGNAL_CHECK_MAX_ROWS });
+  return res.json({ ...checkSignals(rows), events: rows.length, truncated: rows.length >= SIGNAL_CHECK_MAX_ROWS });
+});
+
+// GET /api/market/reactions?ticker=X[&type=filing|red_flag|signal|fda|tone|promises]
 router.get('/reactions', async (req: Request, res: Response) => {
   const type = req.query.type as string | undefined;
-  if (type && !EVENT_TYPES.has(type)) return res.status(400).json({ error: 'type must be filing, red_flag or signal' });
+  if (type && !EVENT_TYPES.has(type)) return res.status(400).json({ error: `type must be one of ${[...EVENT_TYPES].join(', ')}` });
   const rows = await listReactions({ ticker: ticker(req), eventType: type as EventType | undefined });
   return res.json({ reactions: rows.slice(0, 500) });
 });

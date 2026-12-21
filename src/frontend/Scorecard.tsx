@@ -8,6 +8,14 @@ const API = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:3001';
 
 interface HorizonStats { n: number; avgReturn: number | null; avgExcess: number | null; medianExcess: number | null; hitRate: number | null }
 interface Bucket { eventType: string; label: string; n: number; horizons: Record<string, HorizonStats> }
+type Verdict = 'too_few' | 'signal' | 'weak' | 'none';
+interface HalfStats { blocks: number; mean: number | null; t: number | null }
+interface HorizonCheck {
+  horizon: number; events: number; obs: number; blocks: number; meanExcess: number | null; t: number | null;
+  earlier: HalfStats; later: HalfStats; from: string | null; to: string | null; verdict: Verdict;
+}
+interface BucketCheck { eventType: string; label: string; horizons: HorizonCheck[] }
+interface SignalCheck { buckets: BucketCheck[]; tests: number; expectedWeakByChance: number; truncated?: boolean }
 
 interface FinancialRow {
   quarter: string; periodEnd: string; basis: string; revenue: number | null; ebitda: number | null;
@@ -25,7 +33,10 @@ interface Signal {
 }
 interface Meeting { ticker: string; meetingDate: string; purpose: string; briefSentAt: string | null }
 
-const LABELS: Record<string, string> = { filing: 'Filing importance', red_flag: 'Red flag severity', signal: 'Signal', fda: 'US FDA' };
+const LABELS: Record<string, string> = {
+  filing: 'Filing importance', red_flag: 'Red flag severity', signal: 'Signal', fda: 'US FDA',
+  tone: 'Call tone vs last call', promises: 'Earlier promises',
+};
 
 const pct = (v: number | null | undefined, d = 1) => (v == null ? '—' : `${v >= 0 ? '+' : ''}${v.toFixed(d)}%`);
 const cr = (v: number | null) => (v == null ? '—' : (v / 1e7).toLocaleString('en-IN', { maximumFractionDigits: 1 }));
@@ -64,6 +75,59 @@ function ReactionTable({ buckets }: { buckets: Bucket[] }) {
       <p className="text-[11px] text-slate-500 mt-2">
         Average move of the stock minus NIFTY 50 over 1, 5 and 20 sessions after the event; “beat %” is how often the stock beat the index.
         Small N means noise: treat anything under ~20 events as anecdotal.
+      </p>
+    </div>
+  );
+}
+
+const VERDICT: Record<Verdict, { text: string; cls: string; title: string }> = {
+  signal:  { text: 'signal',   cls: 'bg-emerald-900/60 text-emerald-300', title: '|t| ≥ 3 and the same direction in both halves' },
+  weak:    { text: 'weak',     cls: 'bg-amber-900/60 text-amber-300',     title: '|t| ≥ 2 and the same direction in both halves; can be chance' },
+  none:    { text: 'no edge',  cls: 'bg-slate-800 text-slate-400',        title: 'Not distinguishable from noise' },
+  too_few: { text: 'too few',  cls: 'bg-slate-900 text-slate-500',        title: 'Fewer than 20 independent periods' },
+};
+const tStat = (v: number | null) => (v == null ? '—' : v.toFixed(1));
+
+function SignalCheckTable({ check }: { check: SignalCheck | null }) {
+  if (!check) return null;
+  const rows = check.buckets.filter(b => b.horizons.some(h => h.events > 0));
+  if (!rows.length) return <p className="text-xs text-slate-400">No measured events yet.</p>;
+  return (
+    <div className="overflow-x-auto">
+      <table className="w-full text-xs">
+        <thead className="text-slate-400">
+          <tr className="border-b border-slate-700">
+            <th className="text-left py-2 pr-3">Event</th>
+            {[1, 5, 20].map(h => <th key={h} className="text-right px-2" colSpan={3}>{h}d: vs NIFTY · t · verdict</th>)}
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map(b => (
+            <tr key={`${b.eventType}|${b.label}`} className="border-b border-slate-800">
+              <td className="py-1.5 pr-3 text-slate-200">{LABELS[b.eventType] ?? b.eventType}: <b>{b.label}</b></td>
+              {b.horizons.map(h => {
+                const v = VERDICT[h.verdict];
+                const detail = `${h.events} events → ${h.obs} company-days → ${h.blocks} periods` +
+                  (h.from ? `, ${h.from} to ${h.to}` : '') +
+                  `. Earlier half ${pct(h.earlier.mean, 2)} (t ${tStat(h.earlier.t)}), later half ${pct(h.later.mean, 2)} (t ${tStat(h.later.t)})`;
+                return [
+                  <td key={`${h.horizon}m`} className={`text-right px-2 ${tone(h.meanExcess)}`} title={detail}>{pct(h.meanExcess, 2)}</td>,
+                  <td key={`${h.horizon}t`} className="text-right px-2 text-slate-300" title={detail}>{tStat(h.t)}</td>,
+                  <td key={`${h.horizon}v`} className="text-right px-2">
+                    <span className={`px-1.5 py-0.5 rounded ${v.cls}`} title={v.title}>{v.text}</span>
+                  </td>,
+                ];
+              })}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <p className="text-[11px] text-slate-500 mt-2">
+        Each company and date counts once, and moves are averaged over periods as long as the horizon, so overlapping
+        windows don&apos;t count as separate evidence. “signal” needs a t-statistic of 3 or more and the same direction in
+        the earlier and later half of the data. {check.tests} tests have enough data; about {check.expectedWeakByChance} of
+        them would show |t| ≥ 2 by chance alone, so a lone “weak” proves little.
+        {check.truncated ? ' Only the latest 100,000 events are included.' : ''} Past moves don&apos;t guarantee future ones.
       </p>
     </div>
   );
@@ -255,6 +319,7 @@ export default function Scorecard() {
   const tickers = useCompanyTickers();
   const [ticker, setTicker] = useState('');
   const [buckets, setBuckets] = useState<Bucket[]>([]);
+  const [check, setCheck] = useState<SignalCheck | null>(null);
   const [events, setEvents] = useState(0);
   const [quarters, setQuarters] = useState<QuarterView[]>([]);
   const [signals, setSignals] = useState<Signal[]>([]);
@@ -286,6 +351,9 @@ export default function Scorecard() {
         ticker ? apiFetch(`${API}/api/market/signals${q}&days=365`).then(r => r.json()) : Promise.resolve({ signals: [] }),
       ]);
       setBuckets(s.buckets ?? []);
+      // The signal check is a second, heavier read; a failure must not blank the rest of the page.
+      apiFetch(`${API}/api/market/reactions/check${q}`).then(r => (r.ok ? r.json() : null))
+        .then(c => setCheck(c)).catch(() => setCheck(null));
       setEvents(s.events ?? 0);
       setQuarters(f.quarters ?? []);
       setSignals(g.signals ?? []);
@@ -341,6 +409,11 @@ export default function Scorecard() {
       <section className="glass rounded-xl p-4">
         <h3 className="text-sm font-semibold text-white mb-2">Price reaction by event type <span className="text-slate-500 font-normal">({events} events{ticker ? `, ${ticker}` : ''})</span></h3>
         <ReactionTable buckets={buckets} />
+      </section>
+
+      <section className="glass rounded-xl p-4">
+        <h3 className="text-sm font-semibold text-white mb-2">Signal check: more than noise?{ticker ? <span className="text-slate-500 font-normal"> ({ticker})</span> : null}</h3>
+        <SignalCheckTable check={check} />
       </section>
 
       {ticker && (

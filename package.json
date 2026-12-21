@@ -17,8 +17,11 @@
     "backfill": "tsx scripts/backfill.ts",
     "check-deploy": "tsx scripts/check-deploy.ts",
     "eval": "tsx eval/run.ts",
+    "eval:redflags": "tsx eval/redflags.ts",
+    "eval:promises": "tsx eval/promises.ts",
+    "eval:label": "tsx eval/label.ts",
     "test": "node --import tsx --test tests/*.test.ts",
-    "typecheck": "tsc --project tsconfig.backend.json --noEmit && tsc --project tsconfig.json --noEmit"
+    "typecheck": "tsc --project tsconfig.backend.json --noEmit && tsc --project tsconfig.json --noEmit && tsc --project tsconfig.eval.json"
   },
   "dependencies": {
     "@clerk/backend": "^1.14.1",

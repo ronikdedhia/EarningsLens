@@ -465,7 +465,11 @@ npm run watchlist        # Dry run: DB vs src/backend/watchlist.ts; add -- --app
 npm run backfill         # One-off history load; or pass steps: signals financials legacy meetings transcripts fda shareholding valuation analysis reactions
 npm run check-deploy     # Is the latest commit live on Render and Vercel? Bot webhook and last job runs too (-- --wait to poll)
 npm test                 # Unit tests (node:test via tsx)
-npm run typecheck        # Typecheck backend and frontend
+npm run typecheck        # Typecheck backend, frontend and eval/
+npm run eval             # RAG eval: retrieval accuracy, answer faithfulness, cost per query (eval/README.md)
+npm run eval:redflags    # Red-flag scanner eval: per-category precision/recall, severity, evidence grounding, cost
+npm run eval:promises    # Promise eval: extraction precision/recall, resolution accuracy and false "missed" rate
+npm run eval:label       # Sample stored red flags/promises to label: -- --task redflags|promises --n 30
 ```
 
 ---

@@ -14,24 +14,21 @@ import * as path from 'path';
 dotenv.config({ path: path.resolve(process.cwd(), '.env.local') });
 
 import { z } from 'zod';
-import { ChatGroq } from '@langchain/groq';
 import { SystemMessage, HumanMessage } from '@langchain/core/messages';
 import { embedText } from '../src/backend/services/embedding.service';
 import { searchChunks, type ChunkPayload } from '../src/backend/services/qdrant.service';
 import { runRAGQuery } from '../src/backend/rag/chain';
 import { chatModel, withLlmSlot } from '../src/backend/services/llm';
+// 2026-12-21: prices and token metering moved to common.ts, shared with the red-flag and promise evals.
+import { USD_TO_INR, installTokenMeter, meter, llmCostUsd, type Bucket } from './common';
+
+installTokenMeter();
 
 // ── Config ────────────────────────────────────────────────────────────────────
 const TOP_K = 5;
 const SPOT_CHECK_COUNT = 20;
-// USD per 1M tokens. Check these against https://groq.com/pricing before quoting a number.
-const LLM_PRICES: Record<string, { input: number; output: number }> = {
-  'openai/gpt-oss-120b': { input: 0.15, output: 0.60 },
-  'openai/gpt-oss-20b':  { input: 0.075, output: 0.30 },
-};
 const VOYAGE_USD_PER_1M = 0.12;      // voyage-finance-2
 const COHERE_RERANK_USD = 0.002;     // per rerank call ($2 per 1,000 searches)
-const USD_TO_INR = Number(process.env.EVAL_USD_TO_INR) || 88;
 
 // ── Golden set ────────────────────────────────────────────────────────────────
 interface GoldenItem {
@@ -63,31 +60,6 @@ function loadGolden(file: string): GoldenItem[] {
 const norm = (s: string) => s.toLowerCase().replace(/\s+/g, ' ').replace(/[“”]/g, '"').replace(/[‘’]/g, "'").trim();
 function isGoldChunk(c: ChunkPayload, g: GoldenItem): boolean {
   return c.ticker === g.ticker && c.quarter === g.quarter && norm(c.text).includes(norm(g.evidence));
-}
-
-// ── Token metering ────────────────────────────────────────────────────────────
-// The pipeline's output parsers drop usage metadata, so wrap ChatGroq.invoke in
-// this process only. The app's own code is untouched.
-type Bucket = Record<string, { input: number; output: number }>;
-let bucket: Bucket = {};
-const proto = ChatGroq.prototype as unknown as { invoke: (...a: unknown[]) => Promise<unknown>; model: string };
-const originalInvoke = proto.invoke;
-proto.invoke = async function (this: { model: string }, ...args: unknown[]) {
-  const res = await originalInvoke.apply(this, args) as { usage_metadata?: { input_tokens?: number; output_tokens?: number } };
-  const u = res?.usage_metadata;
-  if (u) {
-    const b = (bucket[this.model] ??= { input: 0, output: 0 });
-    b.input  += u.input_tokens ?? 0;
-    b.output += u.output_tokens ?? 0;
-  }
-  return res;
-};
-function llmCostUsd(b: Bucket): number {
-  return Object.entries(b).reduce((sum, [model, t]) => {
-    const p = LLM_PRICES[model];
-    if (!p) { console.warn(`[eval] no price for ${model}, counted as 0`); return sum; }
-    return sum + (t.input * p.input + t.output * p.output) / 1e6;
-  }, 0);
 }
 
 // ── Faithfulness judge ────────────────────────────────────────────────────────
@@ -141,9 +113,9 @@ async function main() {
       const rank = hits.findIndex(c => isGoldChunk(c, g));
 
       // Full pipeline with production settings, metered for cost.
-      bucket = {};
+      const stop = meter();
       const rag = await runRAGQuery(g.question, { ticker: g.ticker });
-      const pipelineTokens = bucket;
+      const pipelineTokens = stop();
       const embedUsd  = process.env.VOYAGE_API_KEY ? (g.question.length / 4) * VOYAGE_USD_PER_1M / 1e6 : 0;
       const rerankUsd = process.env.COHERE_API_KEY && rag.citations.length > 1 ? COHERE_RERANK_USD : 0;
       const costInr   = (llmCostUsd(pipelineTokens) + embedUsd + rerankUsd) * USD_TO_INR;

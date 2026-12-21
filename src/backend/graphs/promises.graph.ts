@@ -14,7 +14,7 @@ import { financialsEvidence } from '../services/financials.service';
 
 // Analysts ask, moderators route; neither makes commitments. 'Other' stays in
 // because MDs and chairmen with unrecognised titles land there.
-const MGMT_ROLES = new Set<ChunkPayload['speakerRole']>(['CEO', 'CFO', 'Other']);
+export const MGMT_ROLES = new Set<ChunkPayload['speakerRole']>(['CEO', 'CFO', 'Other']);
 
 /** Promises made before `newQuarter` are the only ones it can settle. */
 export function promisesDueFor<T extends { quarterPromised: string }>(pending: T[], newQuarter: string): T[] {

@@ -1,5 +1,6 @@
 import axios from 'axios';
 import { countNse } from './usage.service';
+import { coversStart, mcpEnabled, mcpIndexCloses, mcpStockBars } from './nse-mcp.service';
 
 // NSE JSON endpoints behind nseindia.com's own pages. Checked 2026-11-17 from an
 // Indian connection: plain browser headers, no cookie handshake. www.nseindia.com
@@ -292,9 +293,27 @@ export const SECTOR_INDICES = ['NIFTY BANK', 'NIFTY IT', 'NIFTY AUTO', 'NIFTY PH
   'NIFTY OIL & GAS', 'NIFTY MEDIA', 'NIFTY PSU BANK', 'NIFTY MIDCAP 100', 'NIFTY SMALLCAP 100'];
 export const INDEX_SYMBOLS = new Set([NIFTY, NIFTY_500, ...SECTOR_INDICES]);
 
-/** Daily bars for a stock (or NIFTY 50) between two ISO dates, fetched in 60-day pieces. */
+/**
+ * Daily bars for a stock or index between two ISO dates. NSE's MCP server first (2026-12-23); the
+ * nseindia.com history pages, in 60-day pieces, when it fails, is turned off (NSE_MCP=0) or doesn't
+ * reach back to fromIso (stocks start 2021-12-23, indices 2024-12-23).
+ */
 export async function fetchDailyBars(symbol: string, fromIso: string, toIso: string): Promise<DailyBar[]> {
   const isIndex = symbol === NIFTY || INDEX_SYMBOLS.has(symbol);
+  if (mcpEnabled()) {
+    try {
+      const bars = isIndex
+        ? chainCloses(await mcpIndexCloses(symbol, addDays(fromIso, -10), toIso)).filter(b => b.date >= fromIso)
+        : await mcpStockBars(symbol, fromIso, toIso);
+      if (coversStart(bars, fromIso)) return bars;
+    } catch (err) {
+      console.warn(`[nse] MCP price history for ${symbol} failed, using nseindia.com: ${(err as Error).message}`);
+    }
+  }
+  return fetchDailyBarsFromSite(symbol, fromIso, toIso, isIndex);
+}
+
+async function fetchDailyBarsFromSite(symbol: string, fromIso: string, toIso: string, isIndex: boolean): Promise<DailyBar[]> {
   const stockBars: DailyBar[] = [];
   const indexCloses: Array<{ date: string; close: number }> = [];
   // The index needs a few days before `from` so the first bar has a previous close.

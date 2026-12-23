@@ -339,7 +339,7 @@ Also: `query_log` collection — every RAG query as a vector for semantic dedup.
 **`user_companies`** — each user's companies: the free-tier limit and the alert emails  
 **`user_alert_prefs`** — per-user alert emails: on/off (default off), daily/weekly, Clerk email, last sent, unsubscribe token  
 **`daily_filings`** — scraped NSE/BSE announcements: title, category, importance score, AI insights, filing time, dedup'd by PDF URL  
-**`price_history`** — daily close and NSE-adjusted previous close per ticker (and `NIFTY 50`)  
+**`price_history`** — daily close and NSE-adjusted previous close per ticker (and `NIFTY 50`, `NIFTY 500` and the sector indices). The daily job fills it from NSE's one-file-per-session price list. Per-symbol history loads (`ensurePrices`) ask NSE's MCP server first (`services/nse-mcp.service.ts`; stocks from 23 Dec 2021, indices from 23 Dec 2024, split and bonus ex-dates adjusted from NSE's corporate actions), then nseindia.com's history pages for older ranges or when the server fails  
 **`price_reactions`** — 1/5/20-session stock and NIFTY returns after each filing, red flag, signal, FDA event and credit-rating action  
 **`quarterly_financials`** — revenue, EBITDA, PAT, EPS, shares, debt, cash per quarter and basis, from results XBRL; `statements` (JSON) holds the rest of the balance sheet and the year-to-date cash flow from Q2/Q4 filings  
 **`forensic_flags`** — current forensic flag per company and check, with first-seen date  
@@ -423,6 +423,7 @@ NSE blocks Render's servers (HTTP 403 since 2026-11-18), so the NSE jobs run on 
 | Reranking | Cohere `rerank-v3.5` (optional, RAG quality improvement) |
 | PDF Parsing | LlamaParse (optional) · `pdf-parse` (fallback) |
 | Web Scraping | Firecrawl (optional) · axios (fallback) |
+| Market data | NSE's MCP server `mcp.nseindia.in/bhavcopy/cm/mcp` (official, free, no key) for daily stock and index prices · nseindia.com for filings, announcements, board meetings, insider trades and older prices |
 | Vector DB | Qdrant Cloud |
 | Relational DB | Turso (LibSQL / SQLite edge) |
 | Market data | NSE public JSON endpoints, XBRL filings and filing PDFs (rating letters, investor presentations, annual reports); openFDA |
@@ -503,6 +504,7 @@ npm run dev
 | `FIRECRAWL_API_KEY` | — | Firecrawl key — Screener pages, and a fallback for NSE calls that return 403 on the web server |
 | `FIRECRAWL_NSE_DAILY_CAP` | `25` | Max NSE calls per day routed through Firecrawl |
 | `NSE_FIRECRAWL_FALLBACK` | — | Set `0` to disable the Firecrawl fallback |
+| `NSE_MCP` | — | Set `0` to stop using NSE's MCP server (`mcp.nseindia.in`) for daily price history; nseindia.com is then the only source |
 | `NSE_JOBS_HERE` | — | Set `1` to schedule the NSE jobs on the Render server instead of GitHub Actions |
 | `PUBLIC_PAGES` | — | Backend. Set `1` to serve `/api/public/*` for the public company pages; 404 otherwise |
 | `NEXT_PUBLIC_PUBLIC_PAGES` | — | Frontend. Set `1` to serve `/c/<ticker>` and list them in the sitemap; 404 otherwise. Needs `PUBLIC_PAGES=1` on the backend too |
